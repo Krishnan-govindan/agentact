@@ -1,250 +1,129 @@
-# AgentAct build plan: about 3.5 hours, solo, Claude Code + Entire
+# AgentAct: revised build plan (PLAN_5) for the 4:30 PM deadline
 
-Clock times assume you start at about **1:00 PM PST**. The deadline is **4:30 PM**.
-Each phase ends with an **exit check**. If a phase runs over its time box, use
-the cut list at the bottom. Don't push through.
+## Context
 
-| # | Phase | Time box | Clock | What it gives you |
-|---|-------|----------|-------|-------------------|
-| 0 | Repo, Entire, keys, Cognee smoke test | 15 min | 1:00–1:15 | Mandatory 4 started, first checkpoint |
-| 1 | Synthetic campaign data in Hotdata, plus the decision experiment | 30 min | 1:15–1:45 | Data, **decision checkpoint** |
-| 2 | Memory seed and the Intake agent (orders and lessons) | 30 min | 1:45–2:15 | Mandatory 1, voice-ready commands |
-| 3 | Watcher, Investigator, Guard, Actor, restart test | 45 min | 2:15–3:00 | Mandatory 2, 3, 5 and multi-agent |
-| 4 | UI timeline, voice, Slack approval, phone call, email | 40 min | 3:00–3:40 | Actions, visible memory |
-| 5 | Checkpoint into Cognee, Snyk, README | 20 min | 3:40–4:00 | Stretch goal, security |
-| 6 | Rehearse twice, push, submit | 20 min | 4:00–4:20 | Submission |
+`PLAN_4.md` (same file as `agentact-starter/docs/PLAN.md`) is a 3.5-hour plan that
+assumed a 1:00 PM start. At 1:14 PM nothing is set up: no git repo, the `entire`
+CLI is not installed, and no `.env` exists. Entire must be enabled **before the
+first coding-agent change** or the submission does not qualify, so setup comes
+first. You chose: **scored items first** and **DuckDB first**. Keys you have:
+OpenAI, Hotdata, ElevenLabs, Resend (no Slack bot token or AIsa key).
 
-**Must-have path:** finish phases 0–3, plus the UI timeline from phase 4. Voice,
-phone and email go on top of that.
+Goal: a qualifying, working submission by about 4:05 PM, with voice and phone
+added only if there is time left.
 
-**Do these by hand while Claude Code works:**
+## What I need from you (only you can do these)
 
-- During P1: create the Slack app (`chat:write`, Interactivity on), install it,
-  and invite the bot to a channel.
-- During P2: in ElevenLabs, buy or import a phone number and draft the agent.
-- During P3: sign up for Snyk and install `cloudflared`.
+1. **Entire (blocker, do now).** Commands are from docs.entire.com (installation,
+   quickstart, mirrors-in-cli):
+   - Install: `brew install --cask entireio/tap/entire`, check with `entire version`.
+   - `entire login`, check with `entire auth status`.
+   - GitHub App: on entire.com open repository setup, choose **Configure GitHub
+     App**, and give it access to `Krishnan-govindan/agentact`. Mirroring fails without it.
+   - `entire repo mirror add "/gh/Krishnan-govindan/agentact"` (pick a cluster if asked).
+   - From `~/Desktop/AI/AgentAct`: `entire repo clone "/gh/Krishnan-govindan/agentact"`.
+   - `cd agentact && entire enable -y --agent claude-code`, then `entire status`.
+2. **Keys:** in the clone, `cp .env.example .env` and fill `OPENAI_API_KEY`,
+   `LLM_API_KEY` (same key), `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`,
+   `ELEVENLABS_API_KEY`. Leave `AGENT_MODEL` blank unless you have a preference.
+   **Never paste a key or phone number in chat**: Entire publishes transcripts.
+3. **Tell me "enabled".** The build must run in a Claude Code session opened in
+   the clone folder, because Entire's hooks only load there. This planning
+   session is not tracked. I'll start that session for you, or you open one.
+4. **While I build (not blocking):** sign up for Snyk at tinyurl.com/snykhackathon
+   with GitHub, enable Snyk Code, then run `npm i -g snyk` and `snyk auth`.
 
----
+## Step A (me, right after approval, before Entire)
 
-## Phase 0: setup (you, 15 min)
+- `git init` in `agentact-starter`, one commit of the kit exactly as it is
+  (a template commit is allowed), and create the **public** repo
+  `Krishnan-govindan/agentact` with `gh repo create --public --source . --push`.
+  The name is free. The repo contains only the kit: no secrets, synthetic data.
+- Write this plan to `~/Desktop/AI/AgentAct/PLAN_5.md` so the tracked session can read it.
 
-If you already did this for the earlier plan, keep the repo, delete the old
-kit files, and unzip this kit on top.
+## Changes to PLAN_4
 
-```sh
-entire login && entire repo mirror add && entire repo clone gh/<owner>/<repo> && cd <repo>
-entire enable          # choose Claude Code. Do this BEFORE any agent change.
-python3 -m venv .venv && source .venv/bin/activate
-pip install cognee "hotdata-langchain[agents]" langchain-openai fastapi uvicorn httpx pyarrow pydantic-settings python-dotenv slack_sdk pyyaml duckdb
-cp .env.example .env   # fill in the keys
-```
+| # | PLAN_4 says | Change | Why |
+|---|-------------|--------|-----|
+| 1 | Start 1:00, 3.5 h | New clock below, build starts about 1:35 | 35 minutes already gone |
+| 2 | `python3 -m venv` | `uv venv --python 3.12` + `uv pip install` | `python3` here is 3.9.6; Cognee 1.6.13 needs 3.10+ |
+| 3 | Build in any session | Build only in a session opened in the Entire clone | Mandatory 4 |
+| 4 | Hotdata primary, DuckDB fallback | DuckDB primary (`data/agentact.duckdb`); Hotdata is an optional backend at the end | No account or network in the tick path |
+| 5 | `hotdata-langchain[agents]`, `langchain-openai` | Drop both; use the `openai` SDK with JSON-schema output | Fewer deps, faster, fewer Snyk findings |
+| 6 | P4 voice/Slack/phone before P5 | Checkpoint-in-Cognee, Snyk and README come before voice/phone | Those are scored (Entire 15%, Security 5%) |
+| 7 | Intake: remember + improve, reply in 10 s | Reply with the read-back first, store in a background task, post a "saved to memory" timeline event | `remember` builds the graph with LLM calls and takes tens of seconds |
+| 8 | CLI commands during the demo | `reset`, `load-memory`, `inject` also exist as server endpoints; CLI refuses to run while the server holds `.cognee/` | One process owns Cognee storage |
+| 9 | `cloudflared` | `ngrok` (already installed) | Only needed for the optional voice tier |
+| 10 | Slack Block Kit + buttons | Slack and phone are stubs that log to the timeline unless keys exist; approval is in the web UI | No Slack bot token |
+| 11 | AIsa market check | Off; Investigator logs "market check skipped" | No key; cut-list item |
+| 12 | No README in kit | Add `README.md` in P5 | Required project summary |
+| 13 | `evals/cases.yaml` runner | Not built; the P3 five-step script is the test | Time |
 
-**P0**
-> Read CLAUDE.md. Write requirements.txt pinned to the installed versions of our
-> direct dependencies. Create agentact/config.py (pydantic-settings over .env)
-> and agentact/memory.py. memory.py is the only module that imports cognee. It
-> sets Cognee's system and data roots to ./.cognee (look up the config call) and
-> exposes async helpers remember_text, recall_items(query, datasets, top_k) and
-> improve_dataset. Add cli.py with `smoke-load`, which loads config/metrics.md
-> into dataset `smoke`, and `smoke-ask "<q>"`. Run smoke-load, then run smoke-ask
-> "How is CPA defined and when is it undefined?" in a NEW process. Commit
-> "P0: cognee smoke test".
+Unchanged: the design rule (numbers in the warehouse, meaning in Cognee),
+the five agents, the record formats in `docs/ARCHITECTURE.md`, the P1b decision
+experiment, the restart test, the memory-off contrast.
 
-**Exit check:** the new process answers from `config/metrics.md`. Then run
-`entire checkpoint list`, `git push`, and open the checkpoint on Entire.
+## Build phases (in the tracked session)
 
----
+Each phase ends with its exit check, a commit prefixed with the phase, and a push.
 
-## Phase 1: data and the decision (30 min)
+| Phase | Clock | Builds | Exit check |
+|-------|-------|--------|-----------|
+| P0 | 1:35–1:50 | Copy PLAN_5 over `docs/PLAN.md`, update `CLAUDE.md` stack lines; `requirements.txt` (pinned); `agentact/config.py`, `agentact/memory.py` (only module importing cognee; roots in `./.cognee`), `cli.py smoke-load / smoke-ask` | New process answers the CPA question from `config/metrics.md`; `entire checkpoint list` shows the checkpoint; pushed |
+| P1a | 1:50–2:02 | `simulate.py` (seed 48 h from `config/campaigns.yaml`, `inject cpa_spike / tracking_outage`, `reset`), `warehouse.py` on DuckDB: read-only `select`, `pause_campaign`, `resume_campaign`, `log_action`; strips the `default.public.` prefix | Seed, inject, CPA query, reset print sane numbers; every baseline CPA under $36 |
+| P1b | 2:02–2:10 | Decision experiment: LLM reads rows vs SQL rule on a tracking outage; `docs/decisions/001-rules-as-sql.md` with the real results | **Note this checkpoint ID** |
+| P2 | 2:10–2:35 | `cli load-memory` (`context`, `incidents`, placeholders for `standing_orders`, `lessons`); `orders.py` schemas; `agents/intake.py` | New process: "What are you watching for me?" lists SO-1 from memory |
+| P3 | 2:35–3:15 | `agents/watcher.py`, `investigator.py`, `guard.py`, `actor.py`, `bus.py`, `channels/` (email real via Resend; Slack and phone stubs); `tick [--no-memory] [--dry-run]`, `approve` | PLAN_4 P3 steps 1–5: step 4 cites L-1 and pauses nothing after a restart; step 5 shows the naive pause |
+| P4 | 3:15–3:40 | `server.py` (FastAPI, watcher loop inside it) and `web/index.html`: campaigns table, "from memory" panel, agent timeline, inject/reset, Approve/Reject, Memory on/off, Graph tab | Full demo flow works in the browser, including a server restart |
+| P5 | 3:40–4:05 | `data/checkpoint_<id>.md` from `entire checkpoint explain`, `checkpoints` dataset; Snyk scan and fixes; `README.md` | App names the decision checkpoint ID when asked why rules compile to SQL |
+| P6 | 4:05–4:25 | Rehearse `docs/DEMO_SCRIPT.md` twice; read `entire checkpoint explain <id> --full` before the last push; submit | Repo, summary, checkpoint ID submitted |
 
-**P1a: synthetic campaign data in Hotdata (20 min)**
-> Build agentact/simulate.py and agentact/warehouse.py per docs/ARCHITECTURE.md
-> "Hotdata tables". Use config/campaigns.yaml for the campaigns, baselines and
-> seed. `cli seed` creates the Hotdata managed database `agentact` with the keys
-> in ARCHITECTURE.md (keys only at creation), generates 48 hours of hourly rows
-> ending at the current hour (deterministic seed, mild noise, every baseline CPA
-> under $40), upserts all tables, saves HOTDATA_DATABASE_ID to .env, and prints
-> per-campaign CPA for the last 2 hours from SQL. `cli inject cpa_spike` rewrites
-> the last 2 hours of the Meta prospecting campaign: clicks stay normal,
-> conversions drop about 60%. `cli inject tracking_outage` sets the last 2 hours
-> of conversions to 0 on every ACTIVE campaign while clicks stay normal.
-> `cli reset` restores the baseline and sets every campaign back to active.
-> warehouse.py exposes select(sql) (read-only guard), pause_campaign,
-> resume_campaign and log_action (keyed upserts of one-row parquet). Add a
-> DuckDB fallback over data/parquet/. Run seed, inject cpa_spike, the CPA
-> query, then reset, and show me the numbers. Commit "P1a: synthetic campaign
-> data in Hotdata".
+**Optional tier, only if an exit check lands 15+ minutes early (in this order):**
+ElevenLabs browser widget via ngrok, outbound phone call (needs a phone number
+on your ElevenLabs account), Hotdata backend, Slack alert.
 
-**P1b: decision experiment, which becomes the Entire demo story (10 min, strict)**
-> Timeboxed experiment. Inject tracking_outage. Approach A: give the LLM the
-> last 6 hours of campaign_hourly rows as text and ask "Which campaigns have CPA
-> above $40 over the last 2 hours?" Time it and count tokens. Approach B: run the
-> SQL that evaluates the same rule. Compare correctness, latency and cost, and
-> note how A handles conversions = 0. Write docs/decisions/001-rules-as-sql.md
-> with what we tried, the real results of both, what we learned, and the
-> decision: the LLM parses orders and diagnoses, and SQL evaluates thresholds.
-> Then run reset and commit "P1b: decision: rules compile to SQL".
+**Never cut:** restart test, memory-off contrast, decision checkpoint, push.
 
-Write down whatever really happened. **Note this checkpoint ID.** It is your
-decision checkpoint.
+## Technical notes for the build
 
----
+- Cognee calls (verified in docs.cognee.ai today): `remember(data, dataset_name=...)`,
+  `recall(query_text=..., query_type=SearchType..., datasets=[...], top_k=...)`,
+  `improve(dataset=..., session_ids=[...])`. The Watcher uses a chunk-type
+  search (no LLM) so a tick stays fast.
+- One `remember` call per order, lesson or incident, so one record is one chunk.
+  The Watcher parses the `JSON:` line with pydantic and drops anything invalid.
+- Cognee loads `.env` from the project root at import, so `config.py` and
+  Cognee read the same file.
+- `ONTOLOGY_FILE_PATH=./config/agentact.owl`; if cognify rejects it, unset and log.
+- The memory-off fallback rule lives in one clearly named demo constant; the
+  README says it is the no-memory baseline.
 
-## Phase 2: memory seed and the Intake agent (30 min)
+## Verified on this Mac at 1:20 PM (installed package, not docs)
 
-**P2**
-> Add `cli load-memory`. It forgets and reloads these datasets with
-> self_improvement=False, then runs improve once:
-> `context` = config/metrics.md, plus generated data cards for each table
-> (ARCHITECTURE.md template, with real row counts and time range, labeled
-> SYNTHETIC);
-> `incidents` = data/incident_seed_INC-0.md;
-> `standing_orders` and `lessons` = one placeholder line each, so the names resolve.
-> ONTOLOGY_FILE_PATH=./config/agentact.owl is set; if cognify rejects it, log
-> that and continue.
-> Then build agents/intake.py (LLM, OpenAI AGENT_MODEL). Input: free text from
-> any channel, plus session_id and channel. It classifies the text as one of
-> new_order, constraint, lesson, question or approval. For orders, constraints
-> and lessons it writes the record formats in ARCHITECTURE.md "Memory records"
-> (human text plus a JSON block), reads the parsed rule back for confirmation,
-> stores it with remember into standing_orders or lessons, then runs improve.
-> For questions it calls recall over every dataset and answers, naming its
-> sources. CLI: `say "<text>"`. Test it in separate processes:
-> 1) say "If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack."
-> 2) NEW process: say "What are you watching for me?"
-> Then commit "P2: memory seed and intake agent".
+Step A is done: https://github.com/Krishnan-govindan/agentact holds the kit as one
+template commit. The uv cache is warm, so the install below takes seconds.
 
-**Exit check:** step 2 lists SO-1 from memory, after a restart.
+- **First command in the clone, before any commit** (keeps the Gmail address
+  out of the public history):
+  `git config user.email "210210392+Krishnan-govindan@users.noreply.github.com"`
+- Environment: `uv venv --python 3.12 .venv`, then
+  `uv pip install cognee==1.6.13 openai==3.69.1 fastapi==0.168.1 uvicorn==0.57.0 httpx==0.29.0 pydantic-settings==2.16.4 python-dotenv==1.2.4 pyyaml==6.0.5 duckdb==2.0.1 pyarrow==26.0.1`
+- `cognee.remember(data, dataset_name="main_dataset", *, session_id=None, run_in_background=False, self_improvement=True, ...)`
+- `cognee.recall(query_text, query_type=None, *, datasets=None, top_k=15, only_context=False, session_id=None, ...)`
+  returns a list of typed entries. `from cognee import SearchType`;
+  `SearchType.CHUNKS` and `SearchType.CHUNKS_LEXICAL` need no LLM;
+  `SearchType.GRAPH_COMPLETION` writes an answer.
+- `cognee.improve(dataset="main_dataset", *, session_ids=None, run_in_background=False, ...)`
+- `cognee.forget(*, dataset=None, everything=False, ...)`
+- `cognee.visualize_graph(destination_file_path=None, ..., dataset="main_dataset")` returns HTML.
+- `cognee.config.system_root_directory(path)` and `cognee.config.data_root_directory(path)`.
+- `cognee.session.add_feedback`, `get_session`, `distill_session` exist.
 
----
+## Verification
 
-## Phase 3: the agent team (45 min)
-
-**P3**
-> Build the watch-and-act loop per ARCHITECTURE.md "Tick flow".
-> watcher.py: recall active standing orders and constraints from
-> standing_orders, keep the newest version of each ID, compile each to SQL with
-> orders.py (deterministic, using the metric SQL recalled from context; cache by
-> order id and version), and evaluate. When a rule trips, it emits a Breach,
-> deduplicated per order and campaign with a 30-minute cooldown read from
-> actions_log.
-> investigator.py: recall incidents, lessons and context for the breach, run
-> diagnostic SQL (how many active campaigns are affected; are clicks normal
-> while conversions are zero?), run the AIsa market check for the campaign's
-> keyword (cached; skip it when AISA is off), and return a Diagnosis
-> {kind: performance|tracking|market|unknown, evidence[], lessons_applied[],
-> similar_incidents[], proposed_actions[]}.
-> guard.py: recall constraints, policies, lessons and INC-0, then return
-> allow / needs_approval / block for each proposed action, with reasons.
-> actor.py: execute the allowed actions (pause or resume through warehouse,
-> slack alert, email, phone call; channels can be stubs for now that log to the
-> bus), ask for approval when needed, log_action each step, and write an
-> incident record to the `incidents` dataset.
-> bus.py records every step for the UI. `memory=False` mode skips every recall
-> (no orders, no lessons, no policies), and for the demo it runs with the
-> fallback order "pause any campaign whose CPA is over $40" so the naive
-> behavior is visible. Use `--dry-run` there so nothing is really paused.
-> CLI: `tick [--no-memory] [--dry-run]` and `approve <action_id> yes|no`.
-> Then run in SEPARATE processes:
-> 1) inject cpa_spike; tick  → pauses Meta prospecting, alert logged
-> 2) reset; inject tracking_outage; tick  → proposes pausing 4 campaigns, Guard requires approval (bulk action, plus brand per INC-0)
-> 3) say "No. When every campaign drops to zero conversions at the same time, that's broken tracking, not performance. Don't pause anything; open a tracking ticket and call me."
-> 4) NEW process: reset; inject tracking_outage; tick  → no pause; ticket email and call actions, citing lesson L-1
-> 5) tick --no-memory --dry-run on the same outage  → would pause everything
-> Show me the timeline of each step, then commit "P3: agent team with shared memory".
-
-**Exit check:** step 4 cites L-1 and does not pause anything. Step 5 shows the
-naive pause. These two results cover mandatory 2, 3 and 5.
-
----
-
-## Phase 4: surfaces and actions (40 min)
-
-1. Run `cloudflared tunnel --url http://localhost:8080` and put the URL in
-   `PUBLIC_BASE_URL`.
-2. Paste **P4**:
-> Build server.py (FastAPI) and web/index.html (one file, plain JS). Start the
-> watcher loop as a background task every WATCH_INTERVAL_SECONDS, plus a
-> POST /tick for the demo. Endpoints: POST /say {text, session_id},
-> POST /inject {scenario}, POST /reset, POST /approve {action_id, decision},
-> GET /timeline (server-sent events from bus), GET /state (campaigns with
-> status and last-2h CPA, orders and lessons as recalled from memory, recent
-> actions), GET /memory/{incident_id}, GET /graph (cognee.visualize_graph
-> HTML), GET /health.
-> The UI has: a campaigns table (status, CPA last 2h, red when over threshold);
-> an "Orders and lessons, from memory" panel; a live agent timeline with one
-> colored lane per agent; inject and reset buttons; a Memory on/off switch;
-> Approve and Reject buttons on pending actions; a Graph tab; and the
-> ElevenLabs widget (ELEVENLABS_AGENT_ID).
-> ElevenLabs webhook tools: POST /tools/say {text} and POST /tools/approve
-> {action_id, decision}. Both require X-AgentAct-Secret. Return
-> {"say": "..."} within 10 s.
-> Channels:
-> slack.py posts Block Kit with a "How I computed this" context block and
-> Approve and Reject buttons. POST /slack/interactions verifies the signing
-> secret and routes to approve.
-> phone.py places an ElevenLabs outbound call to ALERT_TO_NUMBER, with dynamic
-> variables {incident_summary, action_id} and a first_message override.
-> email.py sends a Resend email as the "tracking ticket".
-> Read every secret from .env. Validate input lengths. Commit
-> "P4: UI, voice, Slack approval, phone, email".
-3. In ElevenLabs, create one agent named "AgentAct" with two webhook tools,
-   `say_to_agentact` and `approve_action`, pointing at the tunnel and sending
-   the secret header. System prompt: *"You are AgentAct, the user's ad-spend
-   guardian. Pass any instruction, correction or question to say_to_agentact
-   and read back `say`. On an outbound call, explain {{incident_summary}} and
-   ask whether to proceed. Then call approve_action with {{action_id}} and
-   their decision, or pass their correction to say_to_agentact. Never state a
-   number that didn't come from a tool."* Enable the first-message override
-   and attach the phone number. **I can set this up for you through your
-   ElevenLabs connection once the tunnel URL exists.**
-
-**Exit check:** you speak SO-1 in the browser widget, inject a spike, and see
-the pause and the Slack alert. On the tracking outage, your phone rings, and
-the correction you give on the call is saved as L-1.
-
----
-
-## Phase 5: stretch and security (20 min)
-
-**P5a**
-> Run `entire checkpoint explain <decision-id>`. Create
-> data/checkpoint_<decision-id>.md: the first line is the ID, then the relevant
-> excerpt and a 3-line summary of docs/decisions/001-rules-as-sql.md. Add a
-> `checkpoints` dataset to load-memory and to Intake's question recall. In a
-> new process, ask: say "Why don't you let the AI read the data every tick, and
-> which checkpoint shows that decision?" Commit "P5a: checkpoint in memory".
-
-Read the excerpt before you commit it, because it will be public.
-
-**P5b: Snyk.** Connect the Snyk MCP server to Claude Code, then paste:
-> "Scan for security vulnerabilities in my code and third-party libraries using
-> Snyk, and use the context returned by Snyk to fix them." Commit "P5b: Snyk fixes".
-
-**P5c: README.** Cover the problem, the track (3), the sources and datasets, how
-memory is used at runtime, the agents, the Entire decision checkpoint ID, the
-bonus criteria, how to run it, and a "synthetic data" notice.
-
----
-
-## Phase 6: ship (20 min)
-
-1. Rehearse `docs/DEMO_SCRIPT.md` twice, starting from `cli reset` and
-   `cli load-memory`.
-2. Run `git push` and `entire status`.
-3. Submit the repo, the summary, the decision checkpoint ID, and the live URL
-   or local demo.
-
----
-
-## Cut list (drop from the top first)
-
-1. Linear ticket (keep the email "ticket")
-2. AIsa market check (log "skipped")
-3. Slack buttons (approve from the web UI or by voice instead)
-4. Phone call (move the correction to the browser voice widget)
-5. Ontology
-6. Cognee MCP server bonus. If you build it, send **all** memory calls through it.
-
-**Never cut:** the restart test, the memory-off contrast, the decision
-checkpoint, or the push.
+1. `python -m agentact.cli smoke-load`, then in a new process `smoke-ask` (mandatory 1–3 basics).
+2. P3 five-step script from PLAN_4, each step in a separate process.
+3. Browser: speak or type SO-1, inject spike, inject outage, teach L-1, wait for
+   "saved to memory", restart the server, inject outage again, flip Memory off.
+4. `entire checkpoint list`, `entire checkpoint explain <decision-id>`, `entire status`, `git push`.
+5. `snyk test` and `snyk code test` come back clean, or the fixes are committed.

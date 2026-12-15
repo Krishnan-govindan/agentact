@@ -1,0 +1,158 @@
+"""The ONLY module that imports cognee.
+
+Cognee holds the meaning and the memory: standing orders, lessons, incidents,
+metric definitions, policies, data cards and the Entire checkpoint. Every
+agent reads them here, at runtime, through recall.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+COGNEE_DIR = ROOT / ".cognee"
+
+# Quiet logs and a simpler local setup; set before cognee is imported.
+os.environ.setdefault("LOG_LEVEL", "ERROR")
+os.environ.setdefault("ENABLE_BACKEND_ACCESS_CONTROL", "false")
+os.environ.setdefault("TELEMETRY_DISABLED", "1")
+
+import cognee  # noqa: E402
+from cognee import SearchType  # noqa: E402
+
+cognee.config.system_root_directory(str(COGNEE_DIR / "system"))
+cognee.config.data_root_directory(str(COGNEE_DIR / "data"))
+logging.getLogger("cognee").setLevel(logging.ERROR)
+
+
+def _llm_key() -> None:
+    """Cognee reads LLM_API_KEY; fall back to OPENAI_API_KEY if only that is set."""
+    from .config import get_settings
+
+    key = get_settings().openai_key
+    if key and not os.environ.get("LLM_API_KEY"):
+        os.environ["LLM_API_KEY"] = key
+        cognee.config.set_llm_api_key(key)
+
+
+_llm_key()
+
+DATASETS = ["context", "incidents", "standing_orders", "lessons", "checkpoints"]
+
+
+@dataclass
+class Item:
+    text: str
+    dataset: str | None = None
+    score: float | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _ontology_env() -> None:
+    from .config import get_settings
+
+    path = get_settings().ontology_file_path
+    if path:
+        full = (ROOT / path).resolve() if not os.path.isabs(path) else Path(path)
+        if full.exists():
+            os.environ["ONTOLOGY_FILE_PATH"] = str(full)
+
+
+async def remember_text(
+    text: str,
+    dataset: str,
+    *,
+    session_id: str | None = None,
+    self_improvement: bool = False,
+) -> Any:
+    """Store one record (one order, lesson, incident or document) in a dataset."""
+    _ontology_env()
+    return await cognee.remember(
+        text,
+        dataset_name=dataset,
+        session_id=session_id,
+        self_improvement=self_improvement,
+    )
+
+
+async def improve_dataset(dataset: str, session_ids: list[str] | None = None) -> Any:
+    return await cognee.improve(dataset=dataset, session_ids=session_ids)
+
+
+async def forget_dataset(dataset: str) -> None:
+    try:
+        await cognee.forget(dataset=dataset)
+    except Exception as exc:  # dataset may not exist yet
+        logging.getLogger(__name__).info("forget %s: %s", dataset, exc)
+
+
+def _to_item(entry: Any, dataset: str | None) -> Item | None:
+    text = getattr(entry, "text", None) or getattr(entry, "content", None)
+    if not text:
+        return None
+    return Item(
+        text=str(text),
+        dataset=getattr(entry, "dataset_name", None) or dataset,
+        score=getattr(entry, "score", None),
+        meta=dict(getattr(entry, "metadata", {}) or {}),
+    )
+
+
+async def recall_items(
+    query: str,
+    datasets: list[str],
+    top_k: int = 15,
+    *,
+    exact: bool = True,
+) -> list[Item]:
+    """Recall raw records (chunks, no LLM) from each dataset.
+
+    Queries each dataset separately, so one missing dataset never hides the others.
+    """
+    out: list[Item] = []
+    for ds in datasets:
+        try:
+            res = await cognee.recall(
+                query,
+                query_type=SearchType.CHUNKS if exact else None,
+                datasets=[ds],
+                top_k=top_k,
+                auto_route=False,
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).info("recall %s failed: %s", ds, exc)
+            continue
+        for entry in res or []:
+            item = _to_item(entry, ds)
+            if item:
+                out.append(item)
+    return out
+
+
+async def ask(query: str, datasets: list[str], session_id: str | None = None) -> str:
+    """Graph completion: an LLM answer grounded in the recalled graph."""
+    res = await cognee.recall(
+        query,
+        query_type=SearchType.GRAPH_COMPLETION,
+        datasets=datasets,
+        session_id=session_id,
+        auto_route=False,
+    )
+    texts = [i.text for i in (_to_item(e, None) for e in res or []) if i]
+    return "\n".join(texts)
+
+
+async def graph_html(dataset: str | None = None) -> str:
+    return await cognee.visualize_graph(dataset=dataset)
+
+
+async def add_feedback(session_id: str, qa_id: str, text: str, score: int) -> Any:
+    return await cognee.session.add_feedback(session_id, qa_id, text, score)
+
+
+def run(coro):
+    return asyncio.run(coro)

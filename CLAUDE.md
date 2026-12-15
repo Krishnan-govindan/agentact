@@ -49,15 +49,20 @@ the next outage correctly, even after a restart.
 
 ## Stack and layout
 
-Python 3.11: `cognee`, `hotdata-langchain[agents]`, `langchain-openai`,
-`fastapi`, `uvicorn`, `httpx`, `pyarrow`, `pydantic-settings`,
-`python-dotenv`, `slack_sdk`, `pyyaml`, `duckdb` (fallback only). Pin versions.
+Python 3.12 (`uv venv --python 3.12 .venv`): `cognee`, `openai` (SDK with
+JSON-schema output), `fastapi`, `uvicorn`, `httpx`, `pyarrow`,
+`pydantic-settings`, `python-dotenv`, `pyyaml`, `duckdb`. Pinned in
+`requirements.txt`. **DuckDB is the primary warehouse**
+(`data/agentact.duckdb`); Hotdata is an optional backend added only if time
+remains. No langchain or hotdata dependencies. Slack and phone are stubs that
+log to the timeline unless their keys exist. AIsa is off ("market check
+skipped"). See `docs/PLAN.md` (PLAN_5).
 
 ```
 agentact/
   config.py        settings from .env
   memory.py        the ONLY module that imports cognee
-  warehouse.py     Hotdata reads, plus the only allowed writes (pause/resume, log action); DuckDB fallback
+  warehouse.py     DuckDB reads (read-only guard), plus the only allowed writes (pause/resume, log action)
   simulate.py      synthetic campaign data: seed, inject cpa_spike or tracking_outage, reset
   aisa.py          seo.get_keyword_metrics market check (quote first, cache per day)
   orders.py        Order and Lesson schemas; compile an order into SQL
