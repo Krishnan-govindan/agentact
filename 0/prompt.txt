@@ -1,0 +1,40 @@
+Background (from the session that started this one):
+AgentAct is the user's solo entry for Agentic AI Hackathon 2.0 (Cognee + Entire), Track 3, Multi-Agent Teams With Shared Memory. Five agents (Intake, Watcher, Investigator, Guard, Actor) share one Cognee graph. They guard synthetic ad spend: a standing order said by voice, Slack or the web is stored in Cognee; the Watcher compiles it to deterministic SQL over campaign data; a lesson the user teaches (that a tracking outage is not a performance problem) changes the next action, even after a restart. The judges' mandatory checks: two or more sources in Cognee, recall at runtime, memory surviving a fresh start, Entire enabled before the first agent change with checkpoints pushed and one decision checkpoint shown, and memory that is load-bearing (memory off means naive behavior).
+
+State as of 1:31 PM:
+- The repo is a public GitHub repo, Krishnan-govindan/agentact, mirrored on Entire in aws-us-east-2. This folder is the Entire clone, and `entire status` reports Enabled for Claude Code on main.
+- The only commit is the starter kit: docs, `config/`, `data/incident_seed_INC-0.md`, `evals/`. No application code exists yet.
+- Cognee 1.6.13 signatures were checked against the installed package and are listed in PLAN_5.md.
+- The user has keys for OpenAI, Hotdata, ElevenLabs and Resend, but no Slack bot token and no AIsa key.
+
+Task:
+Build AgentAct, working in this repo (`~/Desktop/AI/AgentAct/agentact`), from Phase 0 through Phase 6 of the build plan.
+
+**Read first, in this order:** `CLAUDE.md`, then `/Users/krishnangovindan/Desktop/AI/AgentAct/PLAN_5.md` (the approved plan, outside the repo), then `docs/ARCHITECTURE.md` and `docs/DEMO_SCRIPT.md`. `docs/PLAN.md` is the older PLAN_4. Its per-phase prompts still give the detail for each phase. Apply PLAN_5's "Changes to PLAN_4" table on top of them, and where the two conflict, PLAN_5 wins.
+
+**How to work**
+- Go phase by phase. Don't start a phase until the previous phase's exit check passes. Make one commit per working step, with the message prefixed by its phase (e.g. `P0: cognee smoke test`), and push after each phase.
+- P0 begins by copying PLAN_5.md over `docs/PLAN.md` and updating the stack lines in `CLAUDE.md` (DuckDB first, `openai` SDK, no langchain or hotdata dependencies). Commit `.claude/settings.json` and `.entire/`, which `entire enable` created, in P0 too.
+- Environment: `python3` here is 3.9. Run `uv venv --python 3.12 .venv`, then use the pinned `uv pip install ...` line in PLAN_5 (the uv cache is warm).
+- Git identity is already set in this clone: the noreply email `210210392+Krishnan-govindan＠users.noreply.github.com`. Don't change it.
+- `origin` is the Entire mirror (`entire://aws-us-east-2.entire.io/gh/krishnan-govindan/agentact`). After the first push, check that the commit reached `https://github.com/Krishnan-govindan/agentact`, for example with `git ls-remote https://github.com/Krishnan-govindan/agentact.git main`. If it didn't, add GitHub as a second remote (`github`) and push to both after every phase. After the P0 commit, check that `entire checkpoint list` shows a checkpoint.
+
+**Secrets (the repo and its checkpoints are public)**
+- Never print, cat, echo or commit `.env` values. Never write keys, phone numbers or personal emails into files, commit messages or chat.
+- `.env` exists, but at 1:31 PM every key was still empty; the user is filling it in. To check whether a key is set, test that it is non-empty without printing it. If `OPENAI_API_KEY` or `LLM_API_KEY` is still empty when you reach the P0 smoke test, write the code first, then stop and ask the user to fill them.
+
+**Decisions already made by the user (don't reopen them)**
+- Build order: scored items first. Core agent team via the CLI (restart test and memory-off contrast), then the web UI, then the checkpoint-in-Cognee stretch goal, Snyk and README. Voice widget, phone call, Hotdata and Slack come last and only if time remains.
+- DuckDB is the primary warehouse.
+- Email through Resend is real. Slack and phone are stubs that log to the timeline unless their keys exist. AIsa is off: log "market check skipped".
+
+**Deadline:** submissions close at 4:30 PM PST today (Dec 15, 2026). Follow PLAN_5's clock. If a phase overruns, use the cut list. Never cut the restart test, the memory-off contrast, the decision checkpoint or the push.
+
+**P1b:** after the decision commit, run `entire checkpoint list`, record the decision checkpoint ID, and tell the user that ID right away.
+
+**Done means**
+- Phases P0–P5 pass their exit checks and are pushed to GitHub. `README.md` contains the submission summary.
+- Your final report lists: the decision checkpoint ID, which demo steps work end to end (including after a server restart), what you cut, the exact commands to run the demo, and anything the user still has to do by hand.
+- Before the last push, read `entire checkpoint explain <decision-id> --full` and confirm it contains no secrets.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/krishnangovindan/Library/Application Support/Claude/side-session-notes/local_82b91b1b-117f-488b-b0ca-ecca6efaf68e
