@@ -1,0 +1,86 @@
+{
+  "scenario": "tracking_outage (SYNTHETIC)",
+  "model": "gpt-6-luna",
+  "question": "Which campaigns have CPA above $40 over the last 2 hours?",
+  "expected_by_metric_definition": "all 4 active campaigns (spend > 0, conversions = 0 => CPA undefined => breach)",
+  "A_llm_reads_rows": [
+    {
+      "seconds": 1.81,
+      "prompt_tokens": 643,
+      "completion_tokens": 131,
+      "answer": {
+        "campaign_ids": [
+          "c_brand_google",
+          "c_prospect_meta",
+          "c_retarget_meta",
+          "c_voice_google"
+        ],
+        "reasoning": "Each campaign spent money but recorded zero conversions in the last two hours, so its CPA is above $40."
+      }
+    },
+    {
+      "seconds": 1.69,
+      "prompt_tokens": 643,
+      "completion_tokens": 155,
+      "answer": {
+        "campaign_ids": [
+          "c_brand_google",
+          "c_prospect_meta",
+          "c_retarget_meta",
+          "c_voice_google"
+        ],
+        "reasoning": "Each campaign spent money in the 19:00\u201320:00 hours but recorded zero conversions, so its CPA is undefined (effectively above $40)."
+      }
+    },
+    {
+      "seconds": 1.71,
+      "prompt_tokens": 643,
+      "completion_tokens": 183,
+      "answer": {
+        "campaign_ids": [
+          "c_brand_google",
+          "c_prospect_meta",
+          "c_retarget_meta",
+          "c_voice_google"
+        ],
+        "reasoning": "Each campaign had spend but zero conversions in the last two reported hours, so its CPA exceeds $40."
+      }
+    }
+  ],
+  "B_sql_rule": {
+    "seconds": 0.0336,
+    "tokens": 0,
+    "campaign_ids": [
+      "c_brand_google",
+      "c_prospect_meta",
+      "c_retarget_meta",
+      "c_voice_google"
+    ],
+    "rows": [
+      {
+        "campaign_id": "c_brand_google",
+        "spend": 141.95,
+        "conversions": 0,
+        "cpa": null
+      },
+      {
+        "campaign_id": "c_prospect_meta",
+        "spend": 347.15,
+        "conversions": 0,
+        "cpa": null
+      },
+      {
+        "campaign_id": "c_retarget_meta",
+        "spend": 176.31,
+        "conversions": 0,
+        "cpa": null
+      },
+      {
+        "campaign_id": "c_voice_google",
+        "spend": 244.71,
+        "conversions": 0,
+        "cpa": null
+      }
+    ]
+  }
+}
