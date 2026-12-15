@@ -91,8 +91,32 @@ def _now() -> str:
 
 # ---- app -------------------------------------------------------------------------
 
+def _other_server_pid() -> int | None:
+    """PID of another live AgentAct server holding ./.cognee, if any."""
+    try:
+        pid = int(LOCK_FILE.read_text().strip())
+        if pid != os.getpid():
+            os.kill(pid, 0)
+            return pid
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        pass
+    return None
+
+
+def _release_lock() -> None:
+    """Remove the lock only if this process owns it."""
+    try:
+        if LOCK_FILE.read_text().strip() == str(os.getpid()):
+            LOCK_FILE.unlink()
+    except (FileNotFoundError, ValueError):
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    other = _other_server_pid()
+    if other:
+        raise RuntimeError(f"another AgentAct server (pid {other}) already owns ./.cognee; stop it first")
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     LOCK_FILE.write_text(str(os.getpid()))
     loop = asyncio.get_running_loop()
@@ -109,7 +133,7 @@ async def lifespan(app: FastAPI):
     finally:
         for t in tasks:
             t.cancel()
-        LOCK_FILE.unlink(missing_ok=True)
+        _release_lock()
 
 
 app = FastAPI(title="AgentAct", lifespan=lifespan)
@@ -303,12 +327,12 @@ def main() -> None:
         while not server.should_exit:
             time.sleep(0.3)
         time.sleep(3)
-        LOCK_FILE.unlink(missing_ok=True)
+        _release_lock()
         os._exit(0)
 
     threading.Thread(target=watchdog, daemon=True).start()
     server.run()
-    LOCK_FILE.unlink(missing_ok=True)
+    _release_lock()
     os._exit(0)
 
 
