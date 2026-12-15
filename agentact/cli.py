@@ -78,7 +78,7 @@ def cmd_cpa(_a) -> None:
     _print_cpa()
 
 
-def cmd_load_memory(_a) -> None:
+def cmd_load_memory(a) -> None:
     _need_key()
     from . import bus, memory, seed_memory
 
