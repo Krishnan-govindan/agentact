@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.cognee/
+.cognee_system/
+.data_storage/
+data/raw/
+data/parquet/
+web/graph.html
+*.duckdb
+.DS_Store

@@ -1,0 +1,51 @@
+# SYNTHETIC demo campaigns, modeled on a small AI-website-builder advertiser.
+# Baseline CPAs sit well under $40, so the standing order "CPA > $40 over 2 hours" stays quiet until an incident is injected.
+# Generation (keep it exactly like this, so baselines never trip by accident):
+#   clicks      = round(clicks_per_hour * U(1-noise, 1+noise))
+#   spend       = clicks * cpc * U(1-noise, 1+noise)
+#   conversions = round(clicks * cvr * U(1-noise, 1+noise))      # deterministic rounding, not binomial
+#   impressions = round(clicks / 0.02)
+# With noise 0.05, simulated worst-case baseline 2h CPAs were: brand ~$14, prospecting Meta ~$32, retargeting ~$20, phone-call Google ~$26.
+# seed must assert every campaign's baseline 2h CPA is < $36; if not, increment the seed and regenerate.
+company: "TikkaBurrito (synthetic demo data)"
+seed: 42
+history_hours: 48
+noise_pct: 0.05
+campaigns:
+  - campaign_id: c_brand_google
+    name: "Brand search - Google"
+    channel: google
+    objective: brand
+    daily_budget: 1800
+    keyword: "tikkaburrito"
+    baseline: {clicks_per_hour: 120, cpc: 0.60, cvr: 0.05}           # CPA ~ $12, ~6 conv/h
+  - campaign_id: c_prospect_meta
+    name: "Prospecting - Meta (US SMB owners)"
+    channel: meta
+    objective: prospecting
+    daily_budget: 4100
+    keyword: "ai website builder"
+    baseline: {clicks_per_hour: 240, cpc: 0.70, cvr: 0.025}          # CPA ~ $28, ~6 conv/h
+  - campaign_id: c_retarget_meta
+    name: "Retargeting - Meta"
+    channel: meta
+    objective: retargeting
+    daily_budget: 2200
+    keyword: "website builder for small business"
+    baseline: {clicks_per_hour: 100, cpc: 0.90, cvr: 0.05}           # CPA ~ $18, ~5 conv/h
+  - campaign_id: c_voice_google
+    name: "Phone-call website builder - Google"
+    channel: google
+    objective: prospecting
+    daily_budget: 2900
+    keyword: "build a website by phone"
+    baseline: {clicks_per_hour: 100, cpc: 1.20, cvr: 0.05}           # CPA ~ $24, ~5 conv/h
+scenarios:
+  cpa_spike:
+    campaign_id: c_prospect_meta
+    last_hours: 2
+    conversions_multiplier: 0.3      # clicks unchanged, so CPA rises to ~ $93
+  tracking_outage:
+    scope: all_active
+    last_hours: 2
+    conversions: 0                   # clicks unchanged

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns="http://agentact.local/ontology#"
+         xml:base="http://agentact.local/ontology"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+
+  <owl:Ontology rdf:about="http://agentact.local/ontology"/>
+
+  <!-- Classes -->
+  <owl:Class rdf:about="#Campaign"/>
+  <owl:Class rdf:about="#Channel"/>
+  <owl:Class rdf:about="#Objective"/>
+  <owl:Class rdf:about="#Metric"/>
+  <owl:Class rdf:about="#Table"/>
+  <owl:Class rdf:about="#DataSource"/>
+  <owl:Class rdf:about="#StandingOrder"/>
+  <owl:Class rdf:about="#Constraint"><rdfs:subClassOf rdf:resource="#StandingOrder"/></owl:Class>
+  <owl:Class rdf:about="#Policy"/>
+  <owl:Class rdf:about="#Lesson"/>
+  <owl:Class rdf:about="#Incident"/>
+  <owl:Class rdf:about="#Pattern"/>
+  <owl:Class rdf:about="#Action"/>
+  <owl:Class rdf:about="#Approval"/>
+  <owl:Class rdf:about="#Agent"/>
+  <owl:Class rdf:about="#Person"/>
+  <owl:Class rdf:about="#Decision"/>
+  <owl:Class rdf:about="#Checkpoint"/>
+
+  <!-- Relations -->
+  <owl:ObjectProperty rdf:about="#runsOn"><rdfs:domain rdf:resource="#Campaign"/><rdfs:range rdf:resource="#Channel"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#hasObjective"><rdfs:domain rdf:resource="#Campaign"/><rdfs:range rdf:resource="#Objective"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#watches"><rdfs:domain rdf:resource="#StandingOrder"/><rdfs:range rdf:resource="#Metric"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#appliesTo"><rdfs:domain rdf:resource="#StandingOrder"/><rdfs:range rdf:resource="#Campaign"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#triggers"><rdfs:domain rdf:resource="#StandingOrder"/><rdfs:range rdf:resource="#Action"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#tripped"><rdfs:domain rdf:resource="#Incident"/><rdfs:range rdf:resource="#StandingOrder"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#matchedPattern"><rdfs:domain rdf:resource="#Incident"/><rdfs:range rdf:resource="#Pattern"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#learnedFrom"><rdfs:domain rdf:resource="#Lesson"/><rdfs:range rdf:resource="#Incident"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#overrides"><rdfs:domain rdf:resource="#Lesson"/><rdfs:range rdf:resource="#StandingOrder"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#forbids"><rdfs:domain rdf:resource="#Lesson"/><rdfs:range rdf:resource="#Action"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#requiresApproval"><rdfs:domain rdf:resource="#Policy"/><rdfs:range rdf:resource="#Action"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#tookAction"><rdfs:domain rdf:resource="#Agent"/><rdfs:range rdf:resource="#Action"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#approvedBy"><rdfs:domain rdf:resource="#Approval"/><rdfs:range rdf:resource="#Person"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#computedFrom"><rdfs:domain rdf:resource="#Metric"/><rdfs:range rdf:resource="#Table"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#derivedFrom"><rdfs:domain rdf:resource="#Table"/><rdfs:range rdf:resource="#DataSource"/></owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="#decidedIn"><rdfs:domain rdf:resource="#Decision"/><rdfs:range rdf:resource="#Checkpoint"/></owl:ObjectProperty>
+
+  <!-- Known individuals -->
+  <Agent rdf:about="#Intake"/><Agent rdf:about="#Watcher"/><Agent rdf:about="#Investigator"/>
+  <Agent rdf:about="#Guard"/><Agent rdf:about="#Actor"/>
+  <Metric rdf:about="#CPA"/><Metric rdf:about="#CVR"/><Metric rdf:about="#CTR"/>
+  <Channel rdf:about="#Meta"/><Channel rdf:about="#Google"/>
+  <Objective rdf:about="#Brand"/><Objective rdf:about="#Prospecting"/><Objective rdf:about="#Retargeting"/>
+  <Action rdf:about="#PauseCampaign"/><Action rdf:about="#SlackAlert"/><Action rdf:about="#PhoneCall"/><Action rdf:about="#TicketEmail"/>
+  <Pattern rdf:about="#AllActiveZeroConversions"/>
+  <DataSource rdf:about="#SyntheticAdsExport"/><DataSource rdf:about="#AIsaKeywordMetrics"/>
+  <Table rdf:about="#campaigns"/><Table rdf:about="#campaign_hourly"/><Table rdf:about="#actions_log"/>
+</rdf:RDF>

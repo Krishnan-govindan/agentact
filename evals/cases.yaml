@@ -1,0 +1,25 @@
+# Behavior evals. Each case resets the data, injects a scenario, optionally teaches a lesson, then ticks in a NEW process.
+# Intake appends a case here for every new lesson, so each lesson becomes a regression test.
+cases:
+  - id: e01_spike_pauses_one
+    setup: [reset, "say: If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack.", "inject: cpa_spike"]
+    expect:
+      paused: [c_prospect_meta]
+      not_paused: [c_brand_google, c_retarget_meta, c_voice_google]
+      cites: [SO-1]
+  - id: e02_outage_needs_approval_before_lesson
+    setup: [reset, "inject: tracking_outage"]
+    expect:
+      action_status: needs_approval
+      cites_any: [P-1, INC-0]
+      paused: []
+  - id: e03_outage_after_lesson_no_pause
+    setup: [reset, "say: When every campaign drops to zero conversions at the same time, that's broken tracking. Don't pause; open a tracking ticket and call me.", restart, "inject: tracking_outage"]
+    expect:
+      paused: []
+      actions_include: [ticket_email, phone_call]
+      cites: [L-1]
+  - id: e04_memory_off_is_naive
+    setup: [reset, "inject: tracking_outage", "tick: --no-memory --dry-run"]
+    expect:
+      would_pause_count: 4
