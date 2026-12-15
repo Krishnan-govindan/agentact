@@ -83,7 +83,8 @@ def cmd_load_memory(_a) -> None:
     from . import bus, memory, seed_memory
 
     bus.echo()
-    print(memory.run(seed_memory.load_all()))
+    only = [x for x in (a.only or "").split(",") if x] or None
+    print(memory.run(seed_memory.load_all(only)))
 
 
 def cmd_say(a) -> None:
@@ -131,7 +132,9 @@ def main(argv: list[str] | None = None) -> None:
     s.set_defaults(fn=cmd_inject)
     sub.add_parser("cpa", help="per-campaign CPA, last 2 hours").set_defaults(fn=cmd_cpa)
 
-    sub.add_parser("load-memory", help="forget and reload context, incidents, orders, lessons").set_defaults(fn=cmd_load_memory)
+    s = sub.add_parser("load-memory", help="forget and reload context, incidents, orders, lessons, checkpoints")
+    s.add_argument("--only", help="comma-separated datasets, e.g. checkpoints")
+    s.set_defaults(fn=cmd_load_memory)
 
     s = sub.add_parser("say", help="talk to Intake: an order, constraint, lesson, question or approval")
     s.add_argument("text")

@@ -60,7 +60,7 @@ PLACEHOLDERS = {
 }
 
 
-async def load_all() -> dict:
+async def load_all(only: list[str] | None = None) -> dict:
     plan = {
         "context": context_docs(),
         "incidents": [(ROOT / "data" / "incident_seed_INC-0.md").read_text()],
@@ -70,8 +70,10 @@ async def load_all() -> dict:
     cps = checkpoint_docs()
     if cps:
         plan["checkpoints"] = cps
+    if only:
+        plan = {k: v for k, v in plan.items() if k in only}
     timings = {}
-    for ds in memory.DATASETS:
+    for ds in (only or memory.DATASETS):
         await memory.forget_dataset(ds)
     for ds, docs in plan.items():
         t0 = time.perf_counter()
@@ -80,8 +82,8 @@ async def load_all() -> dict:
         timings[ds] = round(time.perf_counter() - t0, 1)
     t0 = time.perf_counter()
     try:
-        await memory.improve_dataset("context")
-        timings["improve(context)"] = round(time.perf_counter() - t0, 1)
+        await memory.improve_dataset("context" if not only else only[0])
+        timings["improve"] = round(time.perf_counter() - t0, 1)
     except Exception as exc:
         bus.emit("memory", "improve failed", str(exc)[:200])
     return {"datasets": {k: len(v) for k, v in plan.items()}, "seconds": timings}

@@ -185,9 +185,11 @@ async def mode(body: ModeIn):
 
 
 @app.post("/load-memory")
-async def load_memory():
+async def load_memory(only: str | None = None):
+    names = [x for x in (only or "").split(",") if x in memory.DATASETS] or None
+
     async def job():
-        out = await seed_memory.load_all()
+        out = await seed_memory.load_all(names)
         bus.emit("memory", "load-memory done", json.dumps(out["seconds"]))
         await refresh_panel()
 
