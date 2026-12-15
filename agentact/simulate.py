@@ -96,8 +96,29 @@ def reset() -> dict:
     return {"seed": seed, "rows": len(rows), "worst_baseline_2h_cpa": worst}
 
 
+def reanchor() -> int:
+    """Synthetic feed: keep the newest row at the last full hour as the clock moves.
+
+    Shifts every row forward by the hours elapsed, so "the last 2 hours" keeps
+    meaning the same rows (including an injected incident). Returns hours shifted.
+    """
+    m = wh.select("SELECT max(hour_ts) AS m FROM campaign_hourly")[0]["m"]
+    if m is None:
+        return 0
+    delta = int(((_current_hour() - timedelta(hours=1)) - m).total_seconds() // 3600)
+    if delta <= 0:
+        return 0
+    rows = wh.select("SELECT * FROM campaign_hourly")
+    for r in rows:
+        r["hour_ts"] = r["hour_ts"] + timedelta(hours=delta)
+        r["row_id"] = f"{r['campaign_id']}|{r['hour_ts'].isoformat()}"
+    wh._replace_rows("campaign_hourly", rows)
+    return delta
+
+
 def inject(scenario: str) -> dict:
     cfg = load_config()
+    reanchor()
     sc = cfg["scenarios"].get(scenario)
     if not sc:
         raise ValueError(f"unknown scenario {scenario!r}; use cpa_spike or tracking_outage")
@@ -141,4 +162,5 @@ GROUP BY ALL ORDER BY c.campaign_id
 
 
 def cpa_last_2h() -> list[dict]:
+    reanchor()
     return wh.select(CPA_2H_SQL)
