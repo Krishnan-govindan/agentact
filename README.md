@@ -170,8 +170,12 @@ affected range is open-ended), and the installed versions are the latest:
 | `pyyaml` 6.0.5 (medium) | direct, several via cognee | algorithmic complexity | no patched release; AgentAct loads only its own `config/campaigns.yaml` with `safe_load` |
 | `pillow`, `loguru`, `setuptools` (medium) | cognee → fastembed, dlt | integer overflow, ReDoS, unicode handling | no patched release; not reachable from AgentAct's inputs |
 
-**Snyk Code (SAST)** did not run: it is not enabled for the Snyk organization
-used here ("Snyk Code is not supported for your current organization").
+**Snyk Code (SAST)** did not run. On 2026-12-15, `snyk code test` kept
+returning "Snyk Code is not supported for your current organization", including
+four retries over about three minutes after the setting was switched on, so
+we skipped it before the deadline. The code-level controls listed above
+(read-only SQL guard, three narrow writes, validated inputs, secret-checked
+webhooks, no secrets in the repo) were reviewed by hand instead.
 
 ## Bonus criteria covered
 
