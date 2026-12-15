@@ -1,0 +1,37 @@
+<cross-session-message from="local_82b91b1b-117f-488b-b0ca-ecca6efaf68e" from-name="Hackathon plan file build">
+Finish-line tasks from the user: "lets keep building to finishline.. build UI first and deploy and then keep plugging backend until it works". It's 3:37 PM. Stop new work at 4:10 and have everything pushed by 4:15; submissions close at 4:30.
+
+0. Snyk Code: skip it. Add the date to the README note and move on.
+
+Current state, verified by me:
+- The server is running as PID 23715 in the user's terminal on 127.0.0.1:8080.
+- It's public via ngrok at https://d092-12-94-132-170.ngrok-free.app (UI returns HTTP 200 through the tunnel). That tunnel is our "deploy"; don't start another ngrok and don't touch the tunnel process.
+- The UI renders the campaigns table, the memory panel ("No orders or lessons in memory yet") and the timeline, with no console errors.
+- The ElevenLabs agent is `agent_2401m9xzm403frp8wxk06a9a29z0` (ELEVENLABS_AGENT_ID in .env). It's wired to /tools/say and /tools/approve through that tunnel; the user is pasting the secret header into ElevenLabs now.
+
+Tasks, in order, each committed and pushed to `github`:
+1. Demo run-through against the live server over HTTP, the way the judges will see it: reset → say SO-1 → inject cpa_spike → tick (expect Meta prospecting paused, alert logged) → reset → inject tracking_outage → tick (expect needs_approval citing P-1/INC-0) → say the L-1 lesson → wait for "saved to memory" → restart the server → reset → inject outage → tick (expect no pause, cites L-1, ticket email + call) → Memory off + tick (expect "would pause 4"). Fix whatever breaks. To restart: kill PID 23715 (SIGINT) and run the server yourself in the background for your tests. When you're done, stop your copy and tell me, so I can restart it in the user's terminal tab. Port 8080 must be free and the tunnel untouched.
+2. UI: add the ElevenLabs Conversational AI embed widget to web/index.html for agent `agent_2401m9xzm403frp8wxk06a9a29z0`. Check the current embed snippet in the ElevenLabs docs (pages have .md versions). Serve the agent id from config, not hard-coded. Put a visible "Live demo URL" line in the README with the ngrok URL, noting it's a temporary tunnel during judging.
+3. Polish only what the demo shows: the timeline should make each agent's recall and decision readable, and a pending approval should show Approve/Reject.
+4. Final report to me: the commit list, which of the demo steps passed after a real restart, and a ready-to-paste submission summary (name, track, problem, Cognee datasets, runtime memory use, Entire decision checkpoint 01M9XVH25NZDD8ND3WXPSQC510, bonus criteria, live URL).
+</cross-session-message>
+
+---
+
+<task-notification>
+<task-id>bdydpgs44</task-id>
+<tool-use-id>toolu_01JZct2LbhsmfCojvbxLbgfo</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-krishnangovindan-Desktop-AI-AgentAct-agentact/7ac659dd-35b6-453e-9c28-e83f32f575fb/tasks/bdydpgs44.output</output-file>
+<status>completed</status>
+<summary>Background command "Run demo part 1 against the live server" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b3tv810bz</task-id>
+<tool-use-id>toolu_01DWrPCAB4oHNsbPMk34K2N8</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-krishnangovindan-Desktop-AI-AgentAct-agentact/7ac659dd-35b6-453e-9c28-e83f32f575fb/tasks/b3tv810bz.output</output-file>
+<status>failed</status>
+<summary>Background command "Start my own copy of the server in the background" failed with exit code 1</summary>
+</task-notification>
