@@ -109,7 +109,7 @@ entire checkpoint explain 01M9XVH25NZDD8ND3WXPSQC510
 ## Run it
 
 ```sh
-uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt --overrides overrides.txt
 cp .env.example .env            # fill OPENAI_API_KEY and LLM_API_KEY (same key); others optional
 .venv/bin/python -m agentact.cli reset          # SYNTHETIC data, 48 h, all campaigns active
 .venv/bin/python -m agentact.cli load-memory    # context, incidents, placeholders, checkpoint
@@ -143,7 +143,35 @@ UI (or its endpoints). With the server stopped, the CLI runs the same team:
 - `warehouse.select` accepts exactly one `SELECT`/`WITH` statement, checked by DuckDB's own parser; the only writes are `pause_campaign`, `resume_campaign` and `log_action`.
 - Compiled SQL uses validated values only (scope ids match `^[a-z0-9_-]+$`, numeric thresholds and windows, metric expressions limited to a whitelist of identifiers).
 - Request bodies validated with length and pattern limits; webhook tools need `X-AgentAct-Secret` (constant-time compare); the server binds to 127.0.0.1.
-- Pinned dependencies (`requirements.txt`).
+- Pinned dependencies (`requirements.txt`, plus `overrides.txt` for one transitive fix).
+
+### Snyk scan (2026-12-15)
+
+`snyk test --file=requirements.txt --package-manager=pip` on the project venv:
+
+| | Unique issues | Vulnerable paths | Critical | High | Medium | Low |
+|---|---|---|---|---|---|---|
+| Before | 17 | 28 | 2 | 6 | 19 | 1 |
+| After | 16 | 27 | 2 | 6 | 18 | 1 |
+
+**Fixed:** `gunicorn` 23.0.0 → 27.0.0 (SNYK-PYTHON-GUNICORN-22743256, HTTP
+request smuggling). Cognee 1.6.13 declares `gunicorn<24` but never imports it
+(AgentAct serves with uvicorn), so `overrides.txt` overrides that pin; install
+with `uv pip install -r requirements.txt --overrides overrides.txt`.
+
+**Left, with the reason.** Snyk lists no fixed version for any of these (the
+affected range is open-ended), and the installed versions are the latest:
+
+| Package | Comes from | Issue type | Why it is left |
+|---|---|---|---|
+| `orjson` 3.13.0 (2 critical, 1 high, 1 medium) | cognee → dlt | memory-safety bugs in JSON handling | no patched release; it only serializes AgentAct's own data |
+| `litellm` 1.113.5 (3 high, 2 medium, 1 low) | cognee | authentication, session and authorization issues | no patched release; Cognee uses LiteLLM as a client library, and AgentAct never runs LiteLLM's proxy server |
+| `httpx` 0.29.0 (1 high, 1 medium) | direct, cognee → litellm | data amplification, unbounded resource use | no patched release; AgentAct calls only fixed hosts (Resend, Slack, ElevenLabs) with timeouts |
+| `pyyaml` 6.0.5 (medium) | direct, several via cognee | algorithmic complexity | no patched release; AgentAct loads only its own `config/campaigns.yaml` with `safe_load` |
+| `pillow`, `loguru`, `setuptools` (medium) | cognee → fastembed, dlt | integer overflow, ReDoS, unicode handling | no patched release; not reachable from AgentAct's inputs |
+
+**Snyk Code (SAST)** did not run: it is not enabled for the Snyk organization
+used here ("Snyk Code is not supported for your current organization").
 
 ## Bonus criteria covered
 

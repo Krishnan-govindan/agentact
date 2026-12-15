@@ -1,5 +1,5 @@
 # Direct dependencies, pinned (Python 3.12). Install with:
-#   uv venv --python 3.12 .venv && uv pip install -r requirements.txt
+#   uv venv --python 3.12 .venv && uv pip install -r requirements.txt --overrides overrides.txt
 cognee==1.6.13
 openai==3.69.1
 fastapi==0.168.1
