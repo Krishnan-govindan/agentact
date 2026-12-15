@@ -49,6 +49,35 @@ def cmd_smoke_ask(a) -> None:
     print("\nANSWER (graph completion):\n" + answer)
 
 
+def _print_cpa() -> None:
+    from . import simulate
+
+    print(f"{'campaign':18} {'status':7} {'spend':>8} {'clicks':>6} {'conv':>5} {'CPA 2h':>8}")
+    for r in simulate.cpa_last_2h():
+        cpa = f"${r['cpa']:.2f}" if r["cpa"] is not None else "no conv"
+        print(f"{r['campaign_id']:18} {r['status']:7} {r['spend']:>8} {r['clicks']:>6} {r['conversions']:>5} {cpa:>8}")
+
+
+def cmd_reset(_a) -> None:
+    from . import simulate
+
+    info = simulate.reset()
+    worst = {k: round(v, 2) for k, v in info["worst_baseline_2h_cpa"].items()}
+    print(f"reset: seed {info['seed']}, {info['rows']} rows (SYNTHETIC). worst baseline 2h CPA: {worst}")
+    _print_cpa()
+
+
+def cmd_inject(a) -> None:
+    from . import simulate
+
+    print(simulate.inject(a.scenario))
+    _print_cpa()
+
+
+def cmd_cpa(_a) -> None:
+    _print_cpa()
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="agentact")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -57,6 +86,13 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("smoke-ask")
     s.add_argument("question")
     s.set_defaults(fn=cmd_smoke_ask)
+
+    sub.add_parser("reset", help="restore baseline data (also seeds)").set_defaults(fn=cmd_reset)
+    sub.add_parser("seed", help="same as reset").set_defaults(fn=cmd_reset)
+    s = sub.add_parser("inject")
+    s.add_argument("scenario", choices=["cpa_spike", "tracking_outage"])
+    s.set_defaults(fn=cmd_inject)
+    sub.add_parser("cpa", help="per-campaign CPA, last 2 hours").set_defaults(fn=cmd_cpa)
 
     args = p.parse_args(argv)
     args.fn(args)
