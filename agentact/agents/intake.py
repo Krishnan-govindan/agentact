@@ -35,7 +35,9 @@ Rules:
 - question: anything asking for information. approval: yes/no on a pending action.
 - actions vocabulary (use only these): {", ".join(od.ACTIONS)}.
   "message me on Slack" -> slack_alert; "email me" -> email_alert; "open a ticket" -> ticket_email; "call me" -> phone_call.
-- lesson.pattern: use one of {json.dumps(od.PATTERNS)} when it fits (use the key), otherwise a short snake_case name.
+- lesson.pattern: known patterns {json.dumps(od.PATTERNS)}. If the owner describes the same situation, even
+  with fewer details (e.g. "every campaign drops to zero conversions at once"), use that key exactly.
+  Only invent a short snake_case name when no known pattern fits.
 - lesson.overrides: ids of the existing orders whose actions this lesson overrides.
 - objective values: brand, prospecting, retargeting. channel values: meta, google.
 - Never invent numbers the owner did not say. Fill only the object that matches the intent; others null."""
@@ -76,10 +78,11 @@ async def _store(record: str, dataset: str, turn: str, session_id: str, rec_id: 
     except Exception as exc:
         bus.emit("intake", "memory write FAILED", f"{rec_id}: {str(exc)[:200]}")
         return
+    sid = f"{session_id}-{dataset}"  # Cognee binds a session to one dataset
     try:
-        await memory.remember_text(turn, dataset, session_id=session_id, self_improvement=False)
-        await memory.improve_dataset(dataset, session_ids=[session_id])
-        bus.emit("intake", "improve", f"{dataset} improved with session {session_id}")
+        await memory.remember_text(turn, dataset, session_id=sid, self_improvement=False)
+        await memory.improve_dataset(dataset, session_ids=[sid])
+        bus.emit("intake", "improve", f"{dataset} improved with session {sid}")
     except Exception as exc:
         bus.emit("intake", "improve skipped", f"{type(exc).__name__}: {str(exc)[:160]}")
 

@@ -1,0 +1,111 @@
+"""Watcher: recall standing orders, compile each to SQL, evaluate, emit breaches.
+
+Code + recall, no LLM. Orders and metric definitions come from Cognee at runtime.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .. import bus, memory, orders as od, warehouse as wh
+from ..config import get_settings
+
+# Memory OFF demo baseline (the "automation without memory"). This is the only
+# rule in code, it runs only with memory off, and only in --dry-run.
+NO_MEMORY_BASELINE_ORDER = od.Order(
+    id="SO-BASELINE", metric="cpa", window_hours=2, op=">", threshold=40,
+    actions=["pause_campaign", "slack_alert"],
+)
+NO_MEMORY_BASELINE_METRIC = "SUM(h.spend) / NULLIF(SUM(h.conversions), 0)"
+
+_SQL_CACHE: dict[tuple, str] = {}
+
+
+@dataclass
+class Breach:
+    order: od.Order
+    campaign_id: str
+    name: str
+    objective: str
+    spend: float
+    clicks: int
+    conversions: int
+    value: float | None
+    sql: str
+
+
+@dataclass
+class WatchResult:
+    orders: dict = field(default_factory=dict)
+    constraints: dict = field(default_factory=dict)
+    lessons_seen: dict = field(default_factory=dict)
+    breaches: list[Breach] = field(default_factory=list)
+    metric_defs: dict = field(default_factory=dict)
+
+
+def _in_cooldown(order_id: str, campaign_id: str) -> bool:
+    mins = int(get_settings().cooldown_minutes)
+    rows = wh.select(
+        f"""SELECT count(*) AS n FROM actions_log
+            WHERE order_id = ? AND campaign_id = ? AND status <> 'dry_run'
+              AND ts > now()::TIMESTAMP - INTERVAL '{mins} minutes'
+              AND ts > coalesce((SELECT max(ts) FROM actions_log WHERE action_type = 'reset'),
+                                TIMESTAMP '1970-01-01')""",
+        [order_id, campaign_id],
+    )
+    return rows[0]["n"] > 0
+
+
+async def watch(use_memory: bool = True) -> WatchResult:
+    res = WatchResult()
+    if use_memory:
+        items = await memory.recall_items(
+            "active standing orders and constraints", ["standing_orders"], top_k=50
+        )
+        parsed = od.parse_records(i.text for i in items)
+        res.orders, res.constraints = parsed["orders"], parsed["constraints"]
+        bus.emit("watcher", "recall standing_orders",
+                 f"{len(items)} records -> orders {sorted(res.orders) or 'none'}, "
+                 f"constraints {sorted(res.constraints) or 'none'}"
+                 + (f", dropped {len(parsed['invalid'])} invalid" if parsed["invalid"] else ""))
+        if not res.orders:
+            bus.emit("watcher", "idle", "no standing orders on file; doing nothing (never guess)")
+            return res
+        ctx = await memory.recall_items(
+            "METRIC definitions and SQL for cpa cvr ctr", ["context"], top_k=12
+        )
+        res.metric_defs = od.metric_definitions(i.text for i in ctx)
+        bus.emit("watcher", "recall context", f"metric definitions from memory: {sorted(res.metric_defs) or 'none'}")
+    else:
+        bus.emit("watcher", "MEMORY OFF", "no recall: no orders, lessons or policies. "
+                 "Using the demo baseline 'pause any campaign with CPA > $40' (dry run)")
+        res.orders = {NO_MEMORY_BASELINE_ORDER.id: NO_MEMORY_BASELINE_ORDER}
+        res.metric_defs = {"cpa": NO_MEMORY_BASELINE_METRIC}
+
+    for order in res.orders.values():
+        expr = res.metric_defs.get(order.metric) or od.SIMPLE_METRICS.get(order.metric)
+        if not expr:
+            bus.emit("watcher", "skip order", f"{order.id}: metric '{order.metric}' has no definition in memory")
+            continue
+        key = (order.id, order.version, expr)
+        sql = _SQL_CACHE.get(key) or od.compile_order(order, expr)
+        _SQL_CACHE[key] = sql
+        try:
+            rows = wh.select(sql)
+        except Exception as exc:
+            bus.emit("watcher", "SQL error", f"{order.id}: {exc}", sql=sql)
+            continue
+        bus.emit("watcher", "evaluate", f"{order.id} v{order.version} ({order.metric} {order.op} "
+                 f"{order.threshold:g} over {order.window_hours}h): {len(rows)} campaign(s) trip", sql=sql)
+        for r in rows:
+            if use_memory and _in_cooldown(order.id, r["campaign_id"]):
+                bus.emit("watcher", "cooldown", f"{order.id} x {r['campaign_id']} fired recently; skipped")
+                continue
+            res.breaches.append(Breach(
+                order=order, campaign_id=r["campaign_id"], name=r["name"], objective=r["objective"],
+                spend=r["spend"], clicks=r["clicks"], conversions=r["conversions"], value=r["value"], sql=sql,
+            ))
+    if res.breaches:
+        bus.emit("watcher", "BREACH", ", ".join(
+            f"{b.order.id}:{b.campaign_id} ({'no conversions' if b.value is None else f'{b.order.metric}={b.value}'})"
+            for b in res.breaches))
+    return res

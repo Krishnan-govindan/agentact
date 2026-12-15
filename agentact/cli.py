@@ -96,6 +96,25 @@ def cmd_say(a) -> None:
     print("\nAGENTACT: " + res["reply"])
 
 
+def cmd_tick(a) -> None:
+    from . import bus, memory, team
+
+    if not a.no_memory:
+        _need_key()
+    bus.echo()
+    out = memory.run(team.tick(use_memory=not a.no_memory, dry_run=a.dry_run))
+    print("\nRESULT:", out)
+    _print_cpa()
+
+
+def cmd_approve(a) -> None:
+    from . import bus
+    from .agents import actor
+
+    bus.echo()
+    print(actor.approve(a.action_id, a.decision == "yes", by="owner via cli")["say"])
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="agentact")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -118,6 +137,15 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("text")
     s.add_argument("--session", default="cli-owner")
     s.set_defaults(fn=cmd_say)
+
+    s = sub.add_parser("tick", help="run the agent team once")
+    s.add_argument("--no-memory", action="store_true", help="skip every recall (naive baseline)")
+    s.add_argument("--dry-run", action="store_true", help="change nothing")
+    s.set_defaults(fn=cmd_tick)
+    s = sub.add_parser("approve")
+    s.add_argument("action_id", help="A-xxxxxxxx or all")
+    s.add_argument("decision", choices=["yes", "no"])
+    s.set_defaults(fn=cmd_approve)
 
     args = p.parse_args(argv)
     args.fn(args)

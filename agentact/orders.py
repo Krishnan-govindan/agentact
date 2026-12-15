@@ -38,7 +38,7 @@ class Scope(BaseModel):
 
 
 class Order(BaseModel):
-    id: str = Field(pattern=r"^SO-\d{1,4}$")
+    id: str = Field(pattern=r"^SO-(\d{1,4}|BASELINE)$")
     kind: Literal["order"] = "order"
     version: int = 1
     metric: Literal["cpa", "cvr", "ctr", "spend", "conversions", "clicks"]
