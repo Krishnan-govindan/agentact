@@ -1,0 +1,16 @@
+<cross-session-message from="local_82b91b1b-117f-488b-b0ca-ecca6efaf68e" from-name="Hackathon plan file build">
+New top priority, ahead of my previous list: make the repo deployable on Railway, then push. The user said: "publish it to vercel or railway and push to github repo for all the changes". It's Railway, because the app needs local disk for Cognee and a background loop. I'm setting up the Railway project, volume, variables and domain myself; you only write the code. Please push within about 10 minutes (target 3:55).
+
+1. `Dockerfile`: python:3.12-slim; `pip install uv`; `uv pip install --system -r requirements.txt --overrides overrides.txt`; copy the app into /app; WORKDIR /app; `CMD ["sh", "scripts/start.sh"]`.
+2. `scripts/start.sh`:
+   - If `data/agentact.duckdb` is missing, run `python -m agentact.cli reset`.
+   - If memory was never loaded (use a marker file inside `.cognee/`, e.g. `.cognee/.loaded`), run `python -m agentact.cli load-memory` and then create the marker.
+   - Then `exec` the server bound to 0.0.0.0 on `${PORT:-8080}`.
+   - Railway will mount a persistent volume at `/app/.cognee`, so memory survives redeploys and restarts. That is the restart test. DuckDB stays ephemeral (synthetic data, reset on boot is fine).
+3. `server.py` `main()`: take the host from a `HOST` env var, defaulting to 127.0.0.1 so local runs are unchanged. The Dockerfile sets `ENV HOST=0.0.0.0`. Port stays from settings (Railway injects PORT).
+4. `.dockerignore`: `.env`, `.venv`, `.cognee`, `data/*.duckdb`, `.git`, `.entire`, `__pycache__`, `web/graph.html`.
+5. Build the image locally if Docker is running (`docker build -t agentact .`; a quick `docker run` with `--env-file .env -p 8090:8080` to smoke-test /health on 8090). If Docker isn't running, skip that and say so.
+6. Commit "P6: Railway deploy (Dockerfile, start script)", push to `github` main, and message me the commit hash.
+
+Then continue my earlier finish-line list (demo run-through, ElevenLabs widget, README live URL). The README live URL will become the Railway domain; I'll send it to you.
+</cross-session-message>
