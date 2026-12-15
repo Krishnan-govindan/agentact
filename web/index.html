@@ -63,6 +63,19 @@
   .lane-actor .agent { color: var(--actor); } .lane-memory .agent { color: var(--memory); }
   .lane-system .agent, .lane-team .agent { color: var(--system); }
   .ev.hot { background: #fffaf0; }
+  .ev { border-left: 3px solid transparent; padding-left: 8px; }
+  .lane-intake { border-left-color: var(--intake); } .lane-watcher { border-left-color: var(--watcher); }
+  .lane-investigator { border-left-color: var(--investigator); } .lane-guard { border-left-color: var(--guard); }
+  .lane-actor { border-left-color: var(--actor); } .lane-memory { border-left-color: var(--memory); }
+  .chip { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 0 6px; border-radius: 4px; margin-right: 4px; vertical-align: 1px; }
+  .chip.mem { background: #fff1c2; color: var(--memory); }
+  .chip.dec { background: #e8f1fb; color: var(--watcher); }
+  .chip.act { background: var(--red-bg); color: var(--red); }
+  .ev.idle { opacity: .7; }
+  ul.verdicts { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+  ul.verdicts .allow { color: var(--green); } ul.verdicts .needs_approval { color: var(--amber); } ul.verdicts .block { color: var(--red); }
+  .pending { background: var(--amber-bg); border: 1px solid #f0dca0; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+  .live { font-size: 12px; color: var(--muted); }
   .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
   .tabs button.sel { background: var(--ink); color: #fff; border-color: var(--ink); }
   iframe { width: 100%; height: calc(100vh - 230px); border: 1px solid var(--line); border-radius: 8px; background: #fff; }
@@ -77,6 +90,7 @@
   <span class="tag">Say it once; it watches your data and acts for you.</span>
   <span class="badge">SYNTHETIC campaign data</span>
   <span class="spacer"></span>
+  <span class="live">Voice agent: bottom-right · mic button types for you</span>
   <span class="status" id="tickStatus"></span>
   <label class="switch" id="memSwitch" title="Memory off: no recall at all; ticks are dry runs of the naive rule">
     <span class="knob"></span><span id="memLabel">Memory ON</span>
@@ -236,21 +250,71 @@ async function refresh() {
     <td>${esc([a.order_id, a.lesson_id, a.incident_id].filter(Boolean).join(" · "))}</td></tr>`).join("");
 }
 
-function addEvent(ev) {
+const STEP_CHIP = (ev) => {
+  if (/^recall|MEMORY OFF|saved to memory|incident saved|improve|load-memory/.test(ev.step)) return '<span class="chip mem">memory</span>';
+  if (/diagnosis|verdicts|pattern|lesson matched|classified|BREACH|evaluate/.test(ev.step)) return '<span class="chip dec">decision</span>';
+  if (/paused|approval|email|slack|phone|DRY RUN|approved|rejected/.test(ev.step)) return '<span class="chip act">action</span>';
+  return "";
+};
+
+function renderEvent(ev, extraClass) {
   const div = document.createElement("div");
   const hot = /BREACH|diagnosis|verdicts|paused|approval|DRY RUN|saved to memory|incident saved|lesson matched|MEMORY OFF/.test(ev.step);
-  div.className = "ev lane-" + ev.agent + (hot ? " hot" : "");
+  div.className = "ev lane-" + ev.agent + (hot ? " hot" : "") + (extraClass ? " " + extraClass : "");
   let extra = "";
+  if (ev.data && ev.data.verdicts) extra += `<ul class="verdicts">${ev.data.verdicts.map(v => `<li><span class="${esc(v.decision)}"><b>${esc(v.decision.replace("_", " "))}</b></span> ${esc(v.action)}: ${esc(v.reasons.join("; "))}</li>`).join("")}</ul>`;
+  if (ev.data && ev.data.lessons_applied && ev.data.lessons_applied.length) extra += `<div class="status">lessons applied: ${esc(ev.data.lessons_applied.join(", "))}${ev.data.similar && ev.data.similar.length ? " · similar incidents: " + esc(ev.data.similar.join(", ")) : ""}</div>`;
+  if (ev.data && ev.data.proposed && ev.data.proposed.length) extra += `<div class="status">proposed: ${esc(ev.data.proposed.join(", "))}</div>`;
   if (ev.data && ev.data.sql) extra += `<details><summary>SQL</summary><pre>${esc(ev.data.sql)}</pre></details>`;
   if (ev.data && ev.data.record) extra += `<details><summary>memory record</summary><pre>${esc(ev.data.record)}</pre></details>`;
-  if (ev.data && ev.data.verdicts) extra += `<details><summary>verdicts</summary><pre>${esc(ev.data.verdicts.map(v => v.action + " → " + v.decision + " (" + v.reasons.join("; ") + ")").join("\n"))}</pre></details>`;
   div.innerHTML = `<div class="ts">${esc(ev.ts.slice(11, 19))}</div><div class="agent">${esc(ev.agent)}</div>
-    <div><span class="step">${esc(ev.step)}</span> ${esc(ev.detail)}${extra}</div>`;
+    <div>${STEP_CHIP(ev)}<span class="step">${esc(ev.step)}</span> ${esc(ev.detail)}${extra}</div>`;
+  return div;
+}
+
+function show(div) {
   const tl = $("timeline");
   tl.prepend(div);
   while (tl.children.length > 300) tl.lastChild.remove();
+}
+
+// Idle watcher ticks (no breach) collapse into one line that updates in place.
+let buffer = null, idleLine = null;
+function addEvent(ev) {
+  if (ev.agent === "team" && ev.step === "tick") { buffer = [ev]; return; }
+  if (buffer) {
+    if (ev.agent === "team" && ev.step === "quiet") {
+      const rec = buffer.find(e => e.step === "recall standing_orders");
+      const evals = buffer.filter(e => e.step === "evaluate").map(e => e.detail.split(":")[0]).join(", ");
+      const cool = buffer.filter(e => e.step === "cooldown").length;
+      const idleEv = {ts: ev.ts, agent: "watcher", step: "idle check",
+        detail: (rec ? "recalled " + rec.detail.split("->")[1].trim() : "no recall (memory off)") +
+                (evals ? "; evaluated " + evals : "") + (cool ? `; ${cool} in cooldown` : "") + "; no new breaches"};
+      const div = renderEvent(idleEv, "idle");
+      if (idleLine && idleLine.parentNode && $("timeline").firstChild === idleLine) idleLine.replaceWith(div); else show(div);
+      idleLine = div; buffer = null; return;
+    }
+    const busy = ev.agent !== "watcher";
+    buffer.push(ev);
+    if (busy || ev.step === "BREACH") { buffer.forEach(e => show(renderEvent(e))); buffer = null; idleLine = null; }
+    return;
+  }
+  idleLine = null;
+  show(renderEvent(ev));
   if (["actor", "intake", "system"].includes(ev.agent)) refresh();
 }
+
+// ElevenLabs voice agent widget: agent id comes from the server's config (.env), not the page.
+fetch("/config").then(r => r.json()).then(cfg => {
+  if (!cfg.elevenlabs_agent_id) return;
+  const w = document.createElement("elevenlabs-convai");
+  w.setAttribute("agent-id", cfg.elevenlabs_agent_id);
+  document.body.appendChild(w);
+  const sc = document.createElement("script");
+  sc.src = "https://unpkg.com/@elevenlabs/convai-widget-embed"; sc.async = true; sc.type = "text/javascript";
+  document.body.appendChild(sc);
+}).catch(() => {});
+
 const es = new EventSource("/timeline");
 es.onmessage = (m) => addEvent(JSON.parse(m.data));
 

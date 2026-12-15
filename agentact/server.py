@@ -136,6 +136,12 @@ async def index():
     return FileResponse(ROOT / "web" / "index.html")
 
 
+@app.get("/config")
+async def config():
+    """Public, non-secret UI config (the ElevenLabs agent id is public in any embed)."""
+    return {"elevenlabs_agent_id": get_settings().elevenlabs_agent_id or None}
+
+
 @app.get("/health")
 async def health():
     return {"ok": True, "memory": STATE["memory"], "tick_running": _tick_lock.locked()}
@@ -281,7 +287,24 @@ async def tools_approve(body: ApproveIn, x_agentact_secret: str | None = Header(
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(get_settings().port), log_level="warning")
+    import threading
+    import time
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(get_settings().port), log_level="warning"))
+
+    def watchdog() -> None:
+        # Cognee leaves threads that keep the process alive after Ctrl-C; once uvicorn
+        # has been told to stop, give shutdown 3 s and then exit for real.
+        while not server.should_exit:
+            time.sleep(0.3)
+        time.sleep(3)
+        LOCK_FILE.unlink(missing_ok=True)
+        os._exit(0)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    server.run()
+    LOCK_FILE.unlink(missing_ok=True)
+    os._exit(0)
 
 
 if __name__ == "__main__":
