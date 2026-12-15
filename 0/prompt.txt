@@ -1,0 +1,5 @@
+<bash-input>cd ~/Desktop/AI/AgentAct/agentact && .venv/bin/python -m agentact.server</bash-input><bash-stdout>ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 8080): [errno 48] address already in use</bash-stdout><bash-stderr></bash-stderr>
+
+---
+
+continue building
