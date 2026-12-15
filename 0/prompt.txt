@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>boam8g85f</task-id>
+<tool-use-id>toolu_019RrncKKLPfUerbDMrqoUtY</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-krishnangovindan-Desktop-AI-AgentAct-agentact/7ac659dd-35b6-453e-9c28-e83f32f575fb/tasks/boam8g85f.output</output-file>
+<status>completed</status>
+<summary>Background command "Load all memory datasets into Cognee (background)" completed (exit code 0)</summary>
+</task-notification>
