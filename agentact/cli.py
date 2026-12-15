@@ -78,6 +78,24 @@ def cmd_cpa(_a) -> None:
     _print_cpa()
 
 
+def cmd_load_memory(_a) -> None:
+    _need_key()
+    from . import bus, memory, seed_memory
+
+    bus.echo()
+    print(memory.run(seed_memory.load_all()))
+
+
+def cmd_say(a) -> None:
+    _need_key()
+    from . import bus, memory
+    from .agents import intake
+
+    bus.echo()
+    res = memory.run(intake.handle(a.text, session_id=a.session, channel="cli"))
+    print("\nAGENTACT: " + res["reply"])
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="agentact")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -93,6 +111,13 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("scenario", choices=["cpa_spike", "tracking_outage"])
     s.set_defaults(fn=cmd_inject)
     sub.add_parser("cpa", help="per-campaign CPA, last 2 hours").set_defaults(fn=cmd_cpa)
+
+    sub.add_parser("load-memory", help="forget and reload context, incidents, orders, lessons").set_defaults(fn=cmd_load_memory)
+
+    s = sub.add_parser("say", help="talk to Intake: an order, constraint, lesson, question or approval")
+    s.add_argument("text")
+    s.add_argument("--session", default="cli-owner")
+    s.set_defaults(fn=cmd_say)
 
     args = p.parse_args(argv)
     args.fn(args)

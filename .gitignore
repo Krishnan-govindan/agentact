@@ -10,3 +10,5 @@ data/parquet/
 web/graph.html
 *.duckdb
 .DS_Store
+data/timeline.jsonl
+data/*.duckdb.wal

@@ -1,0 +1,209 @@
+"""Intake: free text from any channel -> order, constraint, lesson, question or approval.
+
+Reads: standing_orders, lessons, context, incidents, checkpoints (recall at runtime).
+Writes: standing_orders, lessons (remember, then improve with the session).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+
+from .. import bus, memory, orders as od, warehouse as wh
+from ..llm import LLMError, chat_json
+
+MAX_TEXT = 2000
+
+SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
+Classify the owner's message and parse it. Reply with JSON only:
+{{
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "other",
+ "order": {{"metric": "cpa|cvr|ctr|spend|conversions|clicks", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
+            "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "actions": [..], "replaces_id": null}} | null,
+ "constraint": {{"applies_to": {{"campaign_id": null, "objective": null, "channel": null}},
+                 "require_approval_for": [..], "forbid": [..], "replaces_id": null}} | null,
+ "lesson": {{"pattern": "...", "meaning": "one sentence", "forbid": [..], "do": [..], "overrides": ["SO-n", ..]}} | null,
+ "approval": {{"action_id": "A-xxxx" | null, "decision": "yes" | "no"}} | null,
+ "readback": "one or two plain sentences reading back exactly what you understood"
+}}
+Rules:
+- new_order: a standing rule to watch a metric and act ("if CPA goes above $40 over two hours, pause it").
+  To change an existing order, set replaces_id to its id.
+- constraint: a limit on what the agents may do ("never touch brand without asking me").
+- lesson: a correction or explanation of what a situation means and what to do instead
+  ("No. When every campaign drops to zero at once, that's broken tracking; don't pause, open a ticket and call me").
+- question: anything asking for information. approval: yes/no on a pending action.
+- actions vocabulary (use only these): {", ".join(od.ACTIONS)}.
+  "message me on Slack" -> slack_alert; "email me" -> email_alert; "open a ticket" -> ticket_email; "call me" -> phone_call.
+- lesson.pattern: use one of {json.dumps(od.PATTERNS)} when it fits (use the key), otherwise a short snake_case name.
+- lesson.overrides: ids of the existing orders whose actions this lesson overrides.
+- objective values: brand, prospecting, retargeting. channel values: meta, google.
+- Never invent numbers the owner did not say. Fill only the object that matches the intent; others null."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+async def _memory_records() -> tuple[dict, list[memory.Item]]:
+    items = await memory.recall_items(
+        "standing orders, constraints and lessons from the owner", ["standing_orders", "lessons"], top_k=50
+    )
+    return od.parse_records(i.text for i in items), items
+
+
+def _pending_actions() -> list[dict]:
+    return wh.select(
+        """SELECT action_id, action_type, campaign_id, incident_id, order_id FROM actions_log
+           WHERE status = 'needs_approval' AND ts > coalesce(
+             (SELECT max(ts) FROM actions_log WHERE action_type = 'reset'), TIMESTAMP '1970-01-01')
+           ORDER BY ts"""
+    )
+
+
+def _latest_incident() -> str | None:
+    rows = wh.select(
+        "SELECT incident_id FROM actions_log WHERE incident_id IS NOT NULL ORDER BY ts DESC LIMIT 1"
+    )
+    return rows[0]["incident_id"] if rows else None
+
+
+async def _store(record: str, dataset: str, turn: str, session_id: str, rec_id: str) -> None:
+    """remember the record (permanent), add the turn to the session, then improve."""
+    try:
+        await memory.remember_text(record, dataset, self_improvement=False)
+        bus.emit("intake", "saved to memory", f"{rec_id} -> {dataset}", dataset=dataset, record=record)
+    except Exception as exc:
+        bus.emit("intake", "memory write FAILED", f"{rec_id}: {str(exc)[:200]}")
+        return
+    try:
+        await memory.remember_text(turn, dataset, session_id=session_id, self_improvement=False)
+        await memory.improve_dataset(dataset, session_ids=[session_id])
+        bus.emit("intake", "improve", f"{dataset} improved with session {session_id}")
+    except Exception as exc:
+        bus.emit("intake", "improve skipped", f"{type(exc).__name__}: {str(exc)[:160]}")
+
+
+async def handle(text: str, session_id: str = "cli", channel: str = "cli", background: bool = False) -> dict:
+    text = (text or "").strip()[:MAX_TEXT]
+    if not text:
+        return {"intent": "other", "reply": "I didn't catch anything."}
+    bus.emit("intake", "heard", f"({channel}) {text}")
+
+    parsed, items = await _memory_records()
+    existing = {**parsed["orders"], **parsed["constraints"], **parsed["lessons"]}
+    bus.emit("intake", "recall", f"standing_orders + lessons: {len(items)} records, active ids {sorted(existing) or 'none'}")
+    pending = _pending_actions()
+
+    ctx = "Existing records from memory:\n" + (
+        "\n".join(f"- {r.id}: {r.model_dump_json(exclude_none=True)}" for r in existing.values()) or "- none"
+    )
+    if pending:
+        ctx += "\nPending approvals: " + ", ".join(f"{p['action_id']} {p['action_type']} {p['campaign_id']}" for p in pending)
+    try:
+        out = chat_json(SYSTEM, f"{ctx}\n\nOwner said ({channel}): {text}")
+    except LLMError as exc:
+        bus.emit("intake", "LLM failed", str(exc)[:200])
+        return {"intent": "error", "reply": "I couldn't parse that right now; nothing was saved."}
+
+    intent = out.get("intent", "other")
+    readback = out.get("readback") or ""
+    bus.emit("intake", "classified", f"{intent}: {readback}")
+
+    if intent == "question":
+        return await answer(text, session_id)
+    if intent == "approval":
+        from . import actor
+
+        a = out.get("approval") or {}
+        res = actor.approve(a.get("action_id") or "all", a.get("decision") == "yes", by=f"owner via {channel}")
+        return {"intent": intent, "reply": res["say"]}
+    if intent not in ("new_order", "constraint", "lesson"):
+        return {"intent": intent, "reply": readback or "Noted, but that isn't an order, lesson or question."}
+
+    now = _now()
+    try:
+        if intent == "new_order":
+            o = dict(out.get("order") or {})
+            rid = o.pop("replaces_id", None)
+            prev = parsed["orders"].get(rid) if rid else None
+            o.update(id=rid if prev else od.next_id("SO", list(parsed["orders"]) + _all_ids(items, "SO")),
+                     version=(prev.version + 1) if prev else 1, effective_from=now, kind="order")
+            o["scope"] = {k: v for k, v in (o.get("scope") or {}).items() if v} | {"status": "active"}
+            o["actions"] = [x for x in o.get("actions", []) if x in od.ACTIONS]
+            rec = od.Order.model_validate(o)
+            record, dataset = od.render_order(rec, text, channel, session_id), "standing_orders"
+        elif intent == "constraint":
+            c = dict(out.get("constraint") or {})
+            rid = c.pop("replaces_id", None)
+            prev = parsed["constraints"].get(rid) if rid else None
+            c.update(id=rid if prev else od.next_id("C", list(parsed["constraints"]) + _all_ids(items, "C")),
+                     version=(prev.version + 1) if prev else 1, effective_from=now, kind="constraint")
+            c["applies_to"] = {k: v for k, v in (c.get("applies_to") or {}).items() if v} | {"status": "active"}
+            rec = od.Constraint.model_validate(c)
+            record, dataset = od.render_constraint(rec, text, channel, session_id), "standing_orders"
+        else:
+            lz = dict(out.get("lesson") or {})
+            meaning = lz.pop("meaning", "")
+            lz.update(id=od.next_id("L", list(parsed["lessons"]) + _all_ids(items, "L")), version=1,
+                      effective_from=now, kind="lesson", learned_from=_latest_incident())
+            lz["forbid"] = [x for x in lz.get("forbid", []) if x in od.ACTIONS]
+            lz["do"] = [x for x in lz.get("do", []) if x in od.ACTIONS]
+            rec = od.Lesson.model_validate(lz)
+            record, dataset = od.render_lesson(rec, text, channel, session_id, meaning), "lessons"
+    except Exception as exc:
+        bus.emit("intake", "parse rejected", f"{type(exc).__name__}: {str(exc)[:200]}")
+        return {"intent": intent, "reply": "I understood it as " + readback + " but couldn't turn it into a valid rule; nothing was saved."}
+
+    bus.emit("intake", "record", f"{rec.id} ({dataset})", record=record)
+
+    if intent == "lesson" and pending:
+        for p in pending:
+            wh.log_action(action_id=p["action_id"], status="rejected", lesson_id=rec.id,
+                          approved_by=f"owner via {channel}", reason=f"owner taught {rec.id} instead")
+        bus.emit("intake", "rejected pending", f"{len(pending)} pending action(s) rejected; cite {rec.id}")
+
+    turn = f"Owner ({channel}): {text}\nAgentAct: {readback} Saved as {rec.id}."
+    job = _store(record, dataset, turn, session_id, rec.id)
+    if background:
+        asyncio.get_running_loop().create_task(job)
+        saved = "saving to memory now"
+    else:
+        await job
+        saved = "saved to memory"
+    reply = f"{readback} I've {saved} as {rec.id}."
+    return {"intent": intent, "reply": reply, "id": rec.id, "record": record}
+
+
+def _all_ids(items: list[memory.Item], prefix: str) -> list[str]:
+    import re
+
+    ids: list[str] = []
+    for i in items:
+        ids += re.findall(rf"\b({prefix}-\d+)\b", i.text)
+    return ids
+
+
+async def answer(question: str, session_id: str = "cli") -> dict:
+    """Recall over every dataset and answer, naming the sources."""
+    items = await memory.recall_items(question, memory.DATASETS, top_k=6)
+    bus.emit("intake", "recall", f"all datasets: {len(items)} records "
+             f"({', '.join(sorted({i.dataset or '?' for i in items}))})")
+    if not items:
+        return {"intent": "question", "reply": "I have nothing in memory about that yet."}
+    ctx = "\n\n".join(f"[dataset: {i.dataset}]\n{i.text}" for i in items)
+    try:
+        out = chat_json(
+            "You are AgentAct answering the owner's question from its memory. Use ONLY the records given. "
+            "Name the record ids (SO-n, L-n, INC-n, P-n, checkpoint ids) and datasets you used. "
+            "Answer in at most 3 short sentences. If the records don't answer it, say so. Never invent numbers. "
+            'Reply JSON: {"answer": "...", "sources": ["dataset:id", ...]}',
+            f"Records from memory:\n{ctx}\n\nQuestion: {question}",
+        )
+    except LLMError as exc:
+        bus.emit("intake", "LLM failed", str(exc)[:200])
+        return {"intent": "question", "reply": "I found records but couldn't phrase an answer right now."}
+    src = ", ".join(out.get("sources") or [])
+    reply = (out.get("answer") or "").strip() + (f" (sources: {src})" if src else "")
+    bus.emit("intake", "answered", reply)
+    return {"intent": "question", "reply": reply}

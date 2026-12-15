@@ -18,7 +18,6 @@ COGNEE_DIR = ROOT / ".cognee"
 
 # Quiet logs and a simpler local setup; set before cognee is imported.
 os.environ.setdefault("LOG_LEVEL", "ERROR")
-os.environ.setdefault("ENABLE_BACKEND_ACCESS_CONTROL", "false")
 os.environ.setdefault("TELEMETRY_DISABLED", "1")
 
 import cognee  # noqa: E402
@@ -55,6 +54,9 @@ class Item:
 def _ontology_env() -> None:
     from .config import get_settings
 
+    if os.environ.get("AGENTACT_NO_ONTOLOGY"):
+        os.environ.pop("ONTOLOGY_FILE_PATH", None)
+        return
     path = get_settings().ontology_file_path
     if path:
         full = (ROOT / path).resolve() if not os.path.isabs(path) else Path(path)
@@ -63,7 +65,7 @@ def _ontology_env() -> None:
 
 
 async def remember_text(
-    text: str,
+    text: str | list[str],
     dataset: str,
     *,
     session_id: str | None = None,
@@ -71,12 +73,18 @@ async def remember_text(
 ) -> Any:
     """Store one record (one order, lesson, incident or document) in a dataset."""
     _ontology_env()
-    return await cognee.remember(
-        text,
-        dataset_name=dataset,
-        session_id=session_id,
-        self_improvement=self_improvement,
-    )
+    try:
+        return await cognee.remember(
+            text, dataset_name=dataset, session_id=session_id, self_improvement=self_improvement
+        )
+    except Exception as exc:
+        if "ontology" not in str(exc).lower() or not os.environ.get("ONTOLOGY_FILE_PATH"):
+            raise
+        logging.getLogger(__name__).warning("ontology rejected, continuing without it: %s", exc)
+        os.environ.pop("ONTOLOGY_FILE_PATH", None)
+        return await cognee.remember(
+            text, dataset_name=dataset, session_id=session_id, self_improvement=self_improvement
+        )
 
 
 async def improve_dataset(dataset: str, session_ids: list[str] | None = None) -> Any:
