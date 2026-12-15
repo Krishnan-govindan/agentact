@@ -1,0 +1,13 @@
+.env
+.venv
+.cognee
+data/*.duckdb
+data/*.duckdb.wal
+data/timeline*.jsonl
+.git
+.entire
+.claude
+__pycache__
+**/__pycache__
+*.pyc
+web/graph.html

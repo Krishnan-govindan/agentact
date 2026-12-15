@@ -290,7 +290,8 @@ def main() -> None:
     import threading
     import time
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(get_settings().port), log_level="warning"))
+    host = os.environ.get("HOST", "127.0.0.1")  # the Dockerfile sets HOST=0.0.0.0
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=int(get_settings().port), log_level="warning"))
 
     def watchdog() -> None:
         # Cognee leaves threads that keep the process alive after Ctrl-C; once uvicorn
