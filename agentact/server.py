@@ -12,6 +12,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Read the platform's PORT/HOST before Cognee is imported: Cognee loads .env with override.
+_BOOT_ENV = {k: os.environ.get(k) for k in ("PORT", "HOST")}
+
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -290,8 +293,9 @@ def main() -> None:
     import threading
     import time
 
-    host = os.environ.get("HOST", "127.0.0.1")  # the Dockerfile sets HOST=0.0.0.0
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=int(get_settings().port), log_level="warning"))
+    host = _BOOT_ENV["HOST"] or "127.0.0.1"  # the Dockerfile sets HOST=0.0.0.0
+    port = int(_BOOT_ENV["PORT"] or get_settings().port)  # Railway injects PORT
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
 
     def watchdog() -> None:
         # Cognee leaves threads that keep the process alive after Ctrl-C; once uvicorn
