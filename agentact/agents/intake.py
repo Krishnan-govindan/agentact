@@ -170,11 +170,11 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
     job = _store(record, dataset, turn, session_id, rec.id)
     if background:
         asyncio.get_running_loop().create_task(job)
-        saved = "saving to memory now"
+        saved = f"Saving it to memory as {rec.id} now."
     else:
         await job
-        saved = "saved to memory"
-    reply = f"{readback} I've {saved} as {rec.id}."
+        saved = f"Saved to memory as {rec.id}."
+    reply = f"{readback} {saved}"
     return {"intent": intent, "reply": reply, "id": rec.id, "record": record}
 
 

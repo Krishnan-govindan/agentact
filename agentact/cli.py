@@ -148,7 +148,23 @@ def main(argv: list[str] | None = None) -> None:
     s.set_defaults(fn=cmd_approve)
 
     args = p.parse_args(argv)
+    if args.cmd != "cpa" and _server_running():
+        sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
+                 "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)
+
+
+def _server_running() -> bool:
+    import os
+
+    lock = ROOT / ".cognee" / "server.lock"
+    if not lock.exists():
+        return False
+    try:
+        os.kill(int(lock.read_text().strip()), 0)
+        return True
+    except (ValueError, ProcessLookupError, PermissionError):
+        return False
 
 
 if __name__ == "__main__":

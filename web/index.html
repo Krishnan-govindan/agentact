@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentAct</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e4e2dc;
+    --red: #b42318; --red-bg: #fdecea; --green: #1f7a4d; --amber: #9a6700; --amber-bg: #fff6dd;
+    --intake: #6d4bd1; --watcher: #1769aa; --investigator: #0f7b6c; --guard: #b4540f; --actor: #b42318;
+    --memory: #7a5c00; --system: #6b6a66; --team: #444;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+  header .tag { color: var(--muted); font-size: 13px; }
+  .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--amber-bg); color: var(--amber); border: 1px solid #f0dca0; }
+  .spacer { flex: 1; }
+  .switch { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; user-select: none; }
+  .switch .knob { width: 40px; height: 22px; border-radius: 99px; background: var(--green); position: relative; transition: background .15s; }
+  .switch .knob::after { content: ""; position: absolute; top: 3px; left: 21px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch.off .knob { background: #c9c6be; }
+  .switch.off .knob::after { left: 3px; }
+  main { display: grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.15fr); gap: 16px; padding: 16px 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; display: flex; gap: 8px; align-items: center; }
+  section h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .say { display: flex; gap: 8px; }
+  .say input { flex: 1; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button:hover { border-color: #bdb9ae; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.danger { color: var(--red); }
+  button.mic.on { background: var(--red); color: #fff; border-color: var(--red); }
+  .reply { margin-top: 10px; padding: 10px 12px; background: #f3f1fb; border-radius: 8px; white-space: pre-wrap; display: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr.breach td.cpa { color: var(--red); font-weight: 700; }
+  .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); }
+  .pill.paused { background: var(--red-bg); color: var(--red); border-color: #f5c2bd; }
+  .pill.active { color: var(--green); }
+  .rec { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: #faf9f6; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+  .rec b { color: var(--intake); }
+  .empty { color: var(--muted); font-style: italic; }
+  .pending { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .pending .what { flex: 1; }
+  .pending .why { color: var(--muted); font-size: 12px; }
+  #timeline { max-height: calc(100vh - 230px); overflow: auto; }
+  .ev { display: grid; grid-template-columns: 62px 104px 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .ev .ts { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .ev .agent { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  .ev .step { font-weight: 600; }
+  .ev pre { margin: 4px 0 0; font-size: 11px; background: #faf9f6; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
+  .ev details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .lane-intake .agent { color: var(--intake); } .lane-watcher .agent { color: var(--watcher); }
+  .lane-investigator .agent { color: var(--investigator); } .lane-guard .agent { color: var(--guard); }
+  .lane-actor .agent { color: var(--actor); } .lane-memory .agent { color: var(--memory); }
+  .lane-system .agent, .lane-team .agent { color: var(--system); }
+  .ev.hot { background: #fffaf0; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+  .tabs button.sel { background: var(--ink); color: #fff; border-color: var(--ink); }
+  iframe { width: 100%; height: calc(100vh - 230px); border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .status { font-size: 12px; color: var(--muted); }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } header .tag { display: none; } #timeline, iframe { max-height: 70vh; height: 70vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>AgentAct</h1>
+  <span class="tag">Say it once; it watches your data and acts for you.</span>
+  <span class="badge">SYNTHETIC campaign data</span>
+  <span class="spacer"></span>
+  <span class="status" id="tickStatus"></span>
+  <label class="switch" id="memSwitch" title="Memory off: no recall at all; ticks are dry runs of the naive rule">
+    <span class="knob"></span><span id="memLabel">Memory ON</span>
+  </label>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Talk to AgentAct <small>orders, lessons, questions; type or use the mic</small></h2>
+      <div class="say">
+        <button class="mic" id="mic" title="Speak (browser speech recognition)">🎙</button>
+        <input id="sayText" maxlength="2000" placeholder="If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack.">
+        <button class="primary" id="sayBtn">Send</button>
+      </div>
+      <div class="reply" id="reply"></div>
+    </section>
+
+    <section>
+      <h2>Campaigns <small>CPA over the last 2 hours, from SQL</small></h2>
+      <table>
+        <thead><tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr></thead>
+        <tbody id="camps"></tbody>
+      </table>
+      <div class="row" style="margin-top:10px">
+        <button id="spike">Inject: CPA spike</button>
+        <button id="outage">Inject: tracking outage</button>
+        <button id="reset">Reset</button>
+        <button id="tick">Tick now</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Waiting for your approval</h2>
+      <div id="pending"><div class="empty">Nothing pending.</div></div>
+      <div class="row" style="margin-top:8px" id="bulk" hidden>
+        <button class="primary" onclick="approve('all','yes')">Approve all</button>
+        <button class="danger" onclick="approve('all','no')">Reject all</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Orders and lessons, from memory <small id="recalledAt"></small></h2>
+      <div id="memory"><div class="empty">Recalling…</div></div>
+      <div class="note">Read from Cognee with <code>recall</code> at runtime. Nothing here is hard-coded.</div>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <div class="tabs">
+        <button class="sel" data-tab="tl">Agent timeline</button>
+        <button data-tab="graph">Graph</button>
+        <button data-tab="actions">Action log</button>
+      </div>
+      <div id="tab-tl"><div id="timeline"></div></div>
+      <div id="tab-graph" hidden>
+        <div class="row" style="margin-bottom:8px">
+          <select id="graphDs"><option>lessons</option><option>standing_orders</option><option>incidents</option><option>context</option><option>checkpoints</option></select>
+          <button id="graphLoad">Show graph</button>
+        </div>
+        <iframe id="graphFrame" title="Cognee graph"></iframe>
+      </div>
+      <div id="tab-actions" hidden><table><thead><tr><th>When</th><th>Action</th><th>Campaign</th><th>Status</th><th>Cites</th></tr></thead><tbody id="actions"></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let memoryOn = true, threshold = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+async function say() {
+  const text = $("sayText").value.trim();
+  if (!text) return;
+  $("reply").style.display = "block";
+  $("reply").textContent = "Thinking…";
+  try {
+    const r = await api("/say", {text});
+    $("reply").textContent = r.reply;
+    $("sayText").value = "";
+  } catch (e) { $("reply").textContent = "Error: " + e.message; }
+  refresh();
+}
+$("sayBtn").onclick = say;
+$("sayText").addEventListener("keydown", e => { if (e.key === "Enter") say(); });
+
+// Voice: browser speech recognition (Chrome). Falls back to typing.
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) { $("mic").disabled = true; $("mic").title = "Speech recognition not supported in this browser"; }
+$("mic").onclick = () => {
+  if (!SR) return;
+  const rec = new SR(); rec.lang = "en-US"; rec.interimResults = true;
+  $("mic").classList.add("on");
+  rec.onresult = (e) => { $("sayText").value = Array.from(e.results).map(r => r[0].transcript).join(""); };
+  rec.onend = () => { $("mic").classList.remove("on"); if ($("sayText").value.trim()) say(); };
+  rec.start();
+};
+
+$("spike").onclick = () => api("/inject", {scenario: "cpa_spike"}).then(refresh);
+$("outage").onclick = () => api("/inject", {scenario: "tracking_outage"}).then(refresh);
+$("reset").onclick = () => api("/reset", {}).then(refresh);
+$("tick").onclick = () => api("/tick", {}).then(refresh);
+$("memSwitch").onclick = () => api("/mode", {memory: !memoryOn}).then(refresh);
+async function approve(id, decision) { await api("/approve", {action_id: id, decision}); refresh(); }
+
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
+  ["tl", "graph", "actions"].forEach(t => $("tab-" + t).hidden = t !== b.dataset.tab);
+  if (b.dataset.tab === "graph" && !$("graphFrame").src) loadGraph();
+});
+function loadGraph() { $("graphFrame").src = "/graph?dataset=" + encodeURIComponent($("graphDs").value) + "&t=" + Date.now(); }
+$("graphLoad").onclick = loadGraph;
+
+function fmtMoney(v) { return v == null ? "" : "$" + Number(v).toFixed(2); }
+
+async function refresh() {
+  let s;
+  try { s = await api("/state"); } catch (e) { $("tickStatus").textContent = "server unreachable"; return; }
+  memoryOn = s.memory;
+  $("memSwitch").classList.toggle("off", !memoryOn);
+  $("memLabel").textContent = memoryOn ? "Memory ON" : "Memory OFF (dry run)";
+  $("tickStatus").textContent = s.tick_running ? "agents working…" : (s.last_tick ? "last tick " + s.last_tick.at.slice(11, 19) + " UTC" : "");
+
+  const orders = s.panel.orders || [];
+  const cpaOrder = orders.find(o => o.metric === "cpa");
+  threshold = cpaOrder ? cpaOrder.threshold : null;
+  $("camps").innerHTML = s.campaigns.map(c => {
+    const noConv = c.cpa == null && c.spend > 0;
+    const breach = threshold != null && (noConv || c.cpa > threshold);
+    return `<tr class="${breach ? "breach" : ""}"><td>${esc(c.name)}<br><span class="status">${esc(c.campaign_id)}</span></td>
+      <td>${esc(c.objective)}</td><td><span class="pill ${esc(c.status)}">${esc(c.status)}</span></td>
+      <td class="num">${fmtMoney(c.spend)}</td><td class="num">${c.clicks}</td><td class="num">${c.conversions}</td>
+      <td class="num cpa">${noConv ? "no conv" : fmtMoney(c.cpa)}</td></tr>`;
+  }).join("");
+
+  $("pending").innerHTML = s.pending.length ? s.pending.map(p => `<div class="pending">
+      <div class="what"><b>${esc(p.action_type)}</b> ${esc(p.campaign_id || "")} <span class="status">${esc(p.incident_id)} · ${esc(p.action_id)}</span>
+      <div class="why">${esc(p.reason)}</div></div>
+      <button class="primary" onclick="approve('${esc(p.action_id)}','yes')">Approve</button>
+      <button class="danger" onclick="approve('${esc(p.action_id)}','no')">Reject</button></div>`).join("")
+    : `<div class="empty">Nothing pending.</div>`;
+  $("bulk").hidden = s.pending.length < 2;
+
+  const recs = s.panel.records || [];
+  $("recalledAt").textContent = s.panel.recalled_at ? "recalled " + s.panel.recalled_at.slice(11, 19) + " UTC" : "";
+  $("memory").innerHTML = recs.length ? recs.map(r => `<div class="rec">${esc(r).replace(/^(STANDING ORDER|LESSON|CONSTRAINT) ([A-Z]+-\d+)/, "<b>$1 $2</b>")}</div>`).join("")
+    : `<div class="empty">No orders or lessons in memory yet. Say one.</div>`;
+
+  $("actions").innerHTML = s.recent.map(a => `<tr><td class="status">${esc(String(a.ts).slice(11, 19))}</td>
+    <td>${esc(a.action_type)}</td><td>${esc(a.campaign_id || "")}</td><td>${esc(a.status)}</td>
+    <td>${esc([a.order_id, a.lesson_id, a.incident_id].filter(Boolean).join(" · "))}</td></tr>`).join("");
+}
+
+function addEvent(ev) {
+  const div = document.createElement("div");
+  const hot = /BREACH|diagnosis|verdicts|paused|approval|DRY RUN|saved to memory|incident saved|lesson matched|MEMORY OFF/.test(ev.step);
+  div.className = "ev lane-" + ev.agent + (hot ? " hot" : "");
+  let extra = "";
+  if (ev.data && ev.data.sql) extra += `<details><summary>SQL</summary><pre>${esc(ev.data.sql)}</pre></details>`;
+  if (ev.data && ev.data.record) extra += `<details><summary>memory record</summary><pre>${esc(ev.data.record)}</pre></details>`;
+  if (ev.data && ev.data.verdicts) extra += `<details><summary>verdicts</summary><pre>${esc(ev.data.verdicts.map(v => v.action + " → " + v.decision + " (" + v.reasons.join("; ") + ")").join("\n"))}</pre></details>`;
+  div.innerHTML = `<div class="ts">${esc(ev.ts.slice(11, 19))}</div><div class="agent">${esc(ev.agent)}</div>
+    <div><span class="step">${esc(ev.step)}</span> ${esc(ev.detail)}${extra}</div>`;
+  const tl = $("timeline");
+  tl.prepend(div);
+  while (tl.children.length > 300) tl.lastChild.remove();
+  if (["actor", "intake", "system"].includes(ev.agent)) refresh();
+}
+const es = new EventSource("/timeline");
+es.onmessage = (m) => addEvent(JSON.parse(m.data));
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

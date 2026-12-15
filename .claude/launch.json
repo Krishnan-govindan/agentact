@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agentact",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["-m", "agentact.server"],
+      "port": 8080
+    }
+  ]
+}

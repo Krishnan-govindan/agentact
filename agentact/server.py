@@ -1,0 +1,286 @@
+"""FastAPI app. This process owns Cognee storage (./.cognee) and runs the watcher loop.
+
+Run: .venv/bin/python -m agentact.server   (http://localhost:8080)
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import bus, memory, orders as od, seed_memory, simulate, team, warehouse as wh
+from .agents import actor, intake
+from .config import get_settings
+
+ROOT = Path(__file__).resolve().parent.parent
+LOCK_FILE = ROOT / ".cognee" / "server.lock"
+
+STATE = {
+    "memory": True,
+    "auto_watch": True,
+    "panel": {"orders": [], "constraints": [], "lessons": [], "recalled_at": None, "records": []},
+    "last_tick": None,
+}
+_tick_lock = asyncio.Lock()
+_listeners: set[asyncio.Queue] = set()
+
+
+# ---- background loops ------------------------------------------------------------
+
+async def run_tick(reason: str) -> dict:
+    if _tick_lock.locked() and reason == "watcher loop":
+        return {"skipped": "a tick is already running"}
+    async with _tick_lock:
+        try:
+            out = await team.tick(use_memory=STATE["memory"], dry_run=not STATE["memory"], background_write=True)
+        except Exception as exc:
+            bus.emit("team", "tick FAILED", f"{type(exc).__name__}: {str(exc)[:200]}")
+            out = {"error": str(exc)[:200]}
+        STATE["last_tick"] = {"at": _now(), "reason": reason, "result": out}
+        asyncio.get_running_loop().create_task(refresh_panel())
+        return out
+
+
+async def watch_loop() -> None:
+    interval = max(10, int(get_settings().watch_interval_seconds))
+    while True:
+        await asyncio.sleep(interval)
+        if STATE["auto_watch"] and not _tick_lock.locked():
+            await run_tick("watcher loop")
+
+
+async def refresh_panel() -> None:
+    """The 'from memory' panel: what recall returns right now."""
+    try:
+        items = await memory.recall_items(
+            "standing orders, constraints and lessons", ["standing_orders", "lessons"], top_k=50
+        )
+        parsed = od.parse_records(i.text for i in items)
+        records = [i.text for i in items if "JSON:" in i.text]
+        STATE["panel"] = {
+            "orders": [o.model_dump() for o in parsed["orders"].values()],
+            "constraints": [c.model_dump() for c in parsed["constraints"].values()],
+            "lessons": [l.model_dump() for l in parsed["lessons"].values()],
+            "records": records,
+            "recalled_at": _now(),
+        }
+    except Exception as exc:
+        bus.emit("memory", "panel recall failed", str(exc)[:160])
+
+
+async def panel_loop() -> None:
+    while True:
+        await refresh_panel()
+        await asyncio.sleep(20)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ---- app -------------------------------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LOCK_FILE.write_text(str(os.getpid()))
+    loop = asyncio.get_running_loop()
+
+    def fan_out(ev: dict) -> None:
+        for q in list(_listeners):
+            loop.call_soon_threadsafe(q.put_nowait, ev)
+
+    bus.subscribe(fan_out)
+    bus.emit("system", "server started", "memory ON; watcher loop running; all memory is read from ./.cognee")
+    tasks = [loop.create_task(watch_loop()), loop.create_task(panel_loop())]
+    try:
+        yield
+    finally:
+        for t in tasks:
+            t.cancel()
+        LOCK_FILE.unlink(missing_ok=True)
+
+
+app = FastAPI(title="AgentAct", lifespan=lifespan)
+
+
+class SayIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    session_id: str = Field(default="web-owner", max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+
+
+class InjectIn(BaseModel):
+    scenario: str = Field(pattern=r"^(cpa_spike|tracking_outage)$")
+
+
+class ApproveIn(BaseModel):
+    action_id: str = Field(pattern=r"^(A-[0-9a-f]{8}|all)$")
+    decision: str = Field(pattern=r"^(yes|no)$")
+
+
+class ModeIn(BaseModel):
+    memory: bool | None = None
+    auto_watch: bool | None = None
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return FileResponse(ROOT / "web" / "index.html")
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True, "memory": STATE["memory"], "tick_running": _tick_lock.locked()}
+
+
+@app.post("/say")
+async def say(body: SayIn):
+    res = await intake.handle(body.text, session_id=body.session_id, channel="web", background=True)
+    return {"reply": res["reply"], "intent": res.get("intent"), "id": res.get("id")}
+
+
+@app.post("/inject")
+async def inject(body: InjectIn):
+    info = simulate.inject(body.scenario)
+    bus.emit("system", "inject", f"{body.scenario}: {info.get('changed_rows')} rows on {', '.join(info.get('campaigns', []))} (SYNTHETIC)")
+    asyncio.get_running_loop().create_task(run_tick(f"inject {body.scenario}"))
+    return info
+
+
+@app.post("/reset")
+async def reset():
+    info = simulate.reset()
+    bus.emit("system", "reset", f"baseline restored, all campaigns active ({info['rows']} SYNTHETIC rows)")
+    return {"rows": info["rows"]}
+
+
+@app.post("/tick")
+async def tick():
+    return await run_tick("manual")
+
+
+@app.post("/approve")
+async def approve(body: ApproveIn):
+    return actor.approve(body.action_id, body.decision == "yes", by="owner via web")
+
+
+@app.post("/mode")
+async def mode(body: ModeIn):
+    if body.memory is not None:
+        STATE["memory"] = body.memory
+        bus.emit("system", "memory " + ("ON" if body.memory else "OFF"),
+                 "agents recall orders, lessons and policies" if body.memory
+                 else "no recall at all; ticks are dry runs of the naive baseline rule")
+    if body.auto_watch is not None:
+        STATE["auto_watch"] = body.auto_watch
+    return {"memory": STATE["memory"], "auto_watch": STATE["auto_watch"]}
+
+
+@app.post("/load-memory")
+async def load_memory():
+    async def job():
+        out = await seed_memory.load_all()
+        bus.emit("memory", "load-memory done", json.dumps(out["seconds"]))
+        await refresh_panel()
+
+    asyncio.get_running_loop().create_task(job())
+    return {"started": True}
+
+
+@app.get("/state")
+async def state():
+    camps = simulate.cpa_last_2h()
+    pending = wh.select(
+        """SELECT action_id, action_type, campaign_id, reason, incident_id, ts FROM actions_log
+           WHERE status = 'needs_approval' AND ts > coalesce(
+             (SELECT max(ts) FROM actions_log WHERE action_type = 'reset'), TIMESTAMP '1970-01-01')
+           ORDER BY ts""")
+    recent = wh.select(
+        """SELECT action_id, ts, agent, action_type, campaign_id, status, order_id, lesson_id, incident_id, reason
+           FROM actions_log WHERE agent <> 'system' ORDER BY ts DESC LIMIT 12""")
+    objectives = {r["campaign_id"]: r["objective"] for r in wh.select("SELECT campaign_id, objective FROM campaigns")}
+    for c in camps:
+        c["objective"] = objectives.get(c["campaign_id"])
+    return json.loads(json.dumps({
+        "campaigns": camps, "pending": pending, "recent": recent, "panel": STATE["panel"],
+        "memory": STATE["memory"], "auto_watch": STATE["auto_watch"],
+        "tick_running": _tick_lock.locked(), "last_tick": STATE["last_tick"],
+        "settings": {"email": get_settings().email_on, "slack": get_settings().slack_on,
+                     "phone": get_settings().phone_on, "aisa": get_settings().aisa_on},
+    }, default=str))
+
+
+@app.get("/timeline")
+async def timeline(request: Request):
+    q: asyncio.Queue = asyncio.Queue()
+    _listeners.add(q)
+
+    async def gen():
+        try:
+            for ev in bus.history(150):
+                yield f"data: {json.dumps(ev, default=str)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15)
+                    yield f"data: {json.dumps(ev, default=str)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            _listeners.discard(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.get("/graph", response_class=HTMLResponse)
+async def graph(dataset: str = "lessons"):
+    if dataset not in memory.DATASETS:
+        raise HTTPException(400, "unknown dataset")
+    try:
+        html = await memory.graph_html(dataset)
+    except Exception as exc:
+        return HTMLResponse(f"<p>Graph unavailable for {dataset}: {type(exc).__name__}</p>")
+    return HTMLResponse(html)
+
+
+# ---- ElevenLabs webhook tools (optional voice tier) --------------------------------
+
+def _check_secret(secret: str | None) -> None:
+    expected = get_settings().agentact_webhook_secret
+    if not expected:
+        raise HTTPException(503, "webhook tools disabled (no AGENTACT_WEBHOOK_SECRET)")
+    if not secret or not hmac.compare_digest(secret, expected):
+        raise HTTPException(401, "bad secret")
+
+
+@app.post("/tools/say")
+async def tools_say(body: SayIn, x_agentact_secret: str | None = Header(default=None)):
+    _check_secret(x_agentact_secret)
+    res = await asyncio.wait_for(
+        intake.handle(body.text, session_id=body.session_id, channel="voice", background=True), timeout=25)
+    return {"say": res["reply"]}
+
+
+@app.post("/tools/approve")
+async def tools_approve(body: ApproveIn, x_agentact_secret: str | None = Header(default=None)):
+    _check_secret(x_agentact_secret)
+    return {"say": actor.approve(body.action_id, body.decision == "yes", by="owner via phone")["say"]}
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=int(get_settings().port), log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
