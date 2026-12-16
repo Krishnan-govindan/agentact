@@ -1,0 +1,22 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: agentact, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: ads}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U agentact" --health-interval 3s --health-retries 20
+    env:
+      ADS_DB_URL: postgresql://agentact:ci-only-password@localhost:5432/ads
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install uv && uv pip install --system -r requirements-dev.txt --overrides overrides.txt
+      - run: python -m agentact.cli sample-db
+      - run: python -m pytest -q

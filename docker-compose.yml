@@ -1,0 +1,40 @@
+# AgentAct + a SYNTHETIC multi-channel ads database (Meta, Google, YouTube) in Postgres.
+#   cp .env.example .env   # set OPENAI_API_KEY, LLM_API_KEY, AGENTACT_ADMIN_TOKEN, POSTGRES_PASSWORD
+#   docker compose up --build
+# Then open http://localhost:8080, sign in, and say "use ads_mcp".
+services:
+  ads-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: agentact
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ads
+    volumes: [ads-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentact -d ads"]
+      interval: 3s
+      retries: 20
+
+  seed-ads:
+    build: .
+    command: ["python", "-m", "agentact.cli", "sample-db"]
+    environment:
+      ADS_DB_URL: postgresql://agentact:${POSTGRES_PASSWORD}@ads-db:5432/ads
+    depends_on:
+      ads-db: {condition: service_healthy}
+    restart: "no"
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      ADS_DB_URL: postgresql://agentact:${POSTGRES_PASSWORD}@ads-db:5432/ads
+      HOST: 0.0.0.0
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: [cognee:/app/.cognee]
+    depends_on:
+      seed-ads: {condition: service_completed_successfully}
+
+volumes:
+  ads-db:
+  cognee:

@@ -54,7 +54,8 @@ Rules:
   with fewer details (e.g. "every campaign drops to zero conversions at once"), use that key exactly.
   Only invent a short snake_case name when no known pattern fits.
 - lesson.overrides: ids of the existing orders whose actions this lesson overrides.
-- objective values: brand, prospecting, retargeting. channel values: meta, google.
+- objective values: brand, prospecting, retargeting, awareness. channel values: meta, google, youtube.
+- "sales" or "purchases" means the conversions metric; "sales value" means revenue. "drop below" means op "<".
 - Never invent numbers the owner did not say. Fill only the object that matches the intent; others null."""
 
 
