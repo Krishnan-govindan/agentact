@@ -17,7 +17,8 @@ MAX_TEXT = 2000
 SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
- "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "other",
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "other",
+ "view": {{"title": "CPM by channel", "metric": "cpm", "by": "channel|campaign|objective|hour|day", "window_hours": 24, "chart": "bar|line"}} | null,
  "connection": "name" | null,
  "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false}} | null,
  "mapping": {{"role": "spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name", "column": "col"}} | null,
@@ -42,6 +43,8 @@ Rules:
   "ROAS is revenue divided by spend". expr may use ONLY spend, impressions, clicks, conversions, revenue,
   numbers, + - * / and SUM, NULLIF (always NULLIF the denominator). id is short lowercase (cpm, roas, cpa).
   undefined_breaches true only for cost-per metrics where zero conversions with spend should count as bad.
+- define_view: the owner asks to see/chart/plot a metric, e.g. "show CPM by channel for the last 24 hours as a
+  bar chart", "plot CPA by hour for today". metric is a metric id (cpa, cpm, ctr, roas, spend, conversions...).
 - map_column: the owner says which column holds something, e.g. "conversions are the purchases column".
 - simulate_data: the owner asks for new (fake, sample, random, live, raw) data to arrive: "ingest some data",
   "add fake data", "simulate new data", "make some campaigns underperform", "push data that meets the threshold".
@@ -130,7 +133,7 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
 
     if intent == "simulate_data":
         return await _simulate_data(parsed)
-    if intent in ("use_connection", "define_metric", "map_column"):
+    if intent in ("use_connection", "define_metric", "map_column", "define_view"):
         from .. import connect
 
         try:
@@ -140,6 +143,11 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
                 md = out.get("metric_def") or {}
                 reply = await connect.define_metric(str(md.get("id", "")).lower(), str(md.get("expr", "")),
                                                     str(md.get("label", "")), bool(md.get("undefined_breaches")), text)
+            elif intent == "define_view":
+                vd = out.get("view") or {}
+                reply = await connect.define_view(str(vd.get("title", ""))[:120], str(vd.get("metric", "")).lower(),
+                                                  str(vd.get("by", "channel")), int(vd.get("window_hours") or 24),
+                                                  str(vd.get("chart", "bar")), text)
             else:
                 mpd = out.get("mapping") or {}
                 reply = await connect.map_column(str(mpd.get("role", "")), str(mpd.get("column", "")), text)

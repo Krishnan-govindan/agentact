@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .. import warehouse as wh
-from . import MAX_ROWS, guard_sql
+from . import MAX_ROWS, guard_sql, normalize_rows
 
 
 class DuckDBSource:
@@ -21,7 +21,7 @@ class DuckDBSource:
         return [{"table": t, "columns": c} for t, c in out.items()]
 
     async def query(self, sql: str) -> list[dict]:
-        return wh.select(guard_sql(sql, self.dialect))[:MAX_ROWS]
+        return normalize_rows(wh.select(guard_sql(sql, self.dialect))[:MAX_ROWS])
 
     def actions(self) -> list[str]:
         return ["pause_campaign", "resume_campaign"]

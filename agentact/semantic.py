@@ -230,3 +230,77 @@ def facts_sql(mp: Mapping, window: int, dialect: str) -> str:
            f" THEN {cl} ELSE 0 END) * {window} / 24.0 AS base_clicks\n"
            f"FROM {frm}\nWHERE {active} AND {t} >= {now} - INTERVAL '{window + 24} hours'\nGROUP BY 1, 2")
     return sqlglot.transpile(sql, read="postgres", write=dialect)[0] if dialect != "postgres" else sql
+
+
+# ---- built-in mapping for the SYNTHETIC demo, so views and the semantic path work there too ----
+DEMO_MAPPING = Mapping(
+    id="MAP-demo", connection="demo", table="campaign_hourly", time="hour_ts", entity="campaign_id",
+    entity_table="campaigns", entity_key="campaign_id", name_col="name", status_col="status",
+    channel_col="channel", objective_col="objective",
+    measures={"spend": "spend", "impressions": "impressions", "clicks": "clicks",
+              "conversions": "conversions", "revenue": "revenue"})
+
+
+class View(BaseModel):
+    """A chart the owner asked for by voice, kept in Cognee."""
+    id: str = Field(pattern=r"^V-\d{1,4}$")
+    kind: str = "view"
+    version: int = 1
+    title: str = Field(max_length=120)
+    metric: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
+    by: str = Field(pattern=r"^(channel|campaign|objective|hour|day)$")
+    window_hours: int = Field(ge=1, le=24 * 90)
+    chart: str = Field(default="bar", pattern=r"^(bar|line)$")
+    status: str = "active"
+    effective_from: Optional[str] = None
+
+
+def parse_views(texts: Iterable[str]) -> dict[str, View]:
+    out: dict[str, View] = {}
+    for text in texts:
+        for m in _JSON_LINE.finditer(text or ""):
+            try:
+                raw = json.loads(m.group(1))
+                if raw.get("kind") != "view":
+                    continue
+                v = View.model_validate(raw)
+            except Exception:
+                continue
+            prev = out.get(v.id)
+            if prev is None or (v.version, v.effective_from or "") > (prev.version, prev.effective_from or ""):
+                out[v.id] = v
+    return {k: v for k, v in out.items() if v.status == "active"}
+
+
+def render_view(v: View, words: str) -> str:
+    return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {v.metric} by {v.by} over the last {v.window_hours} h "
+            f"as a {v.chart} chart.\nSaid by: owner (\"{words[:200]}\")\nJSON: {v.model_dump_json(exclude_none=True)}")
+
+
+def _t(sql: str, dialect: str) -> str:
+    return sqlglot.transpile(sql, read="postgres", write=dialect)[0] if dialect != "postgres" else sql
+
+
+def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str) -> str:
+    """Every campaign with its status, window totals and the metric value (for the campaigns table)."""
+    frm, _active, dims = _dims(mp)
+    status = f"e.{mp.status_col}" if (mp.entity_table and mp.status_col) else "'active'"
+    meas = [f"SUM(f.{mp.measures[m]}) AS {m}" for m in MEASURES if m in mp.measures]
+    sql = (f"SELECT {', '.join(dims)}, {status} AS status, {', '.join(meas)}, "
+           f"ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\nFROM {frm}\n"
+           f"WHERE f.{mp.time} >= date_trunc('hour', now()) - INTERVAL '{int(window)} hours'\n"
+           f"GROUP BY 1, 2, 3, 4, 5\nORDER BY 1")
+    return _t(sql, dialect)
+
+
+def view_sql(v: View, mp: Mapping, metric: Metric, dialect: str) -> str:
+    frm, active, _dims_ = _dims(mp)
+    label = {"campaign": (f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"),
+             "channel": (f"{'e' if mp.entity_table else 'f'}.{mp.channel_col}" if mp.channel_col else "'all'"),
+             "objective": (f"e.{mp.objective_col}" if mp.entity_table and mp.objective_col else "'all'"),
+             "hour": f"date_trunc('hour', f.{mp.time})",
+             "day": f"date_trunc('day', f.{mp.time})"}[v.by]
+    sql = (f"SELECT {label} AS label, ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\n"
+           f"FROM {frm}\nWHERE f.{mp.time} >= date_trunc('hour', now()) - INTERVAL '{int(v.window_hours)} hours'\n"
+           f"GROUP BY 1\nORDER BY 1")
+    return _t(sql, dialect)

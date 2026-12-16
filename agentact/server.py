@@ -357,9 +357,81 @@ async def load_memory(only: str | None = None):
     return {"started": True}
 
 
+class UseIn(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9_\-]{1,64}$")
+
+
+@app.get("/connections")
+async def connections():
+    from . import connect, sources
+
+    name, parsed = await connect.current()
+    mp = parsed["mappings"].get(name)
+    return {"connections": sources.describe_connections(), "in_use": name,
+            "mapping": mp.model_dump() if mp else None}
+
+
+@app.post("/connections/use")
+async def connections_use(body: UseIn):
+    from . import connect
+
+    reply = await connect.use_connection(body.name, f"(web) use {body.name}")
+    _OVERVIEW.clear()
+    asyncio.get_running_loop().create_task(refresh_panel())
+    return {"reply": reply}
+
+
+@app.get("/semantics")
+async def semantics():
+    from . import connect
+
+    name, parsed = await connect.current()
+    return {"in_use": name, "metrics": [m.model_dump() for m in parsed["metrics"].values()],
+            "views": [v.model_dump() for v in parsed["views"].values()]}
+
+
+@app.get("/views")
+async def views():
+    from . import connect
+
+    return {"views": await connect.view_data()}
+
+
+_OVERVIEW: dict = {}
+
+
+async def _campaigns() -> tuple[str, list[dict]]:
+    """Campaign table rows from the connection in use (demo: the synthetic warehouse). Cached 15 s."""
+    import time as _time
+
+    from . import connect, semantic as sem, sources
+
+    name, parsed = await connect.current()
+    if name == "demo":
+        return name, simulate.cpa_last_2h()
+    hit = _OVERVIEW.get(name)
+    if hit and _time.monotonic() - hit[0] < 15:
+        return name, hit[1]
+    mp = parsed["mappings"].get(name)
+    if not mp:
+        return name, []
+    src = sources.get_source(name)
+    rows = await src.query(sem.overview_sql(mp, parsed["metrics"]["cpa"], 2, src.dialect))
+    out = [{"campaign_id": r["campaign_id"], "name": r.get("name") or r["campaign_id"], "status": r.get("status"),
+            "objective": r.get("objective"), "channel": r.get("channel"), "spend": round(r.get("spend") or 0, 2),
+            "clicks": r.get("clicks") or 0, "conversions": r.get("conversions") or 0,
+            "cpa": r.get("value")} for r in rows]
+    _OVERVIEW[name] = (_time.monotonic(), out)
+    return name, out
+
+
 @app.get("/state")
 async def state():
-    camps = simulate.cpa_last_2h()
+    try:
+        source_name, camps = await _campaigns()
+    except Exception as exc:
+        bus.emit("system", "source error", str(exc)[:200])
+        source_name, camps = "error", []
     pending = wh.select(
         """SELECT action_id, action_type, campaign_id, reason, incident_id, ts FROM actions_log
            WHERE status = 'needs_approval' AND ts > coalesce(
@@ -368,11 +440,12 @@ async def state():
     recent = wh.select(
         """SELECT action_id, ts, agent, action_type, campaign_id, status, order_id, lesson_id, incident_id, reason
            FROM actions_log WHERE agent <> 'system' ORDER BY ts DESC LIMIT 12""")
-    objectives = {r["campaign_id"]: r["objective"] for r in wh.select("SELECT campaign_id, objective FROM campaigns")}
-    for c in camps:
-        c["objective"] = objectives.get(c["campaign_id"])
+    if source_name == "demo":
+        objectives = {r["campaign_id"]: r["objective"] for r in wh.select("SELECT campaign_id, objective FROM campaigns")}
+        for c in camps:
+            c["objective"] = objectives.get(c["campaign_id"])
     return json.loads(json.dumps({
-        "campaigns": camps, "pending": pending, "recent": recent, "panel": STATE["panel"],
+        "campaigns": camps, "source": source_name, "pending": pending, "recent": recent, "panel": STATE["panel"],
         "memory": STATE["memory"], "auto_watch": STATE["auto_watch"], "live_feed": STATE["live_feed"],
         "tick_running": _tick_lock.locked(), "last_tick": STATE["last_tick"],
         "settings": {"email": get_settings().email_on, "slack": get_settings().slack_on,

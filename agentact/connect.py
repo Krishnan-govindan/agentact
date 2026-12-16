@@ -30,6 +30,8 @@ async def current() -> tuple[str, dict]:
     metrics = sem.parse(sem.default_metric_records())["metrics"]
     metrics.update(parsed["metrics"])
     parsed["metrics"] = metrics
+    parsed["mappings"].setdefault("demo", sem.DEMO_MAPPING)
+    parsed["views"] = sem.parse_views(i.text for i in items)
     return parsed["source"] or "demo", parsed
 
 
@@ -98,6 +100,37 @@ async def map_column(role: str, column: str, words: str = "") -> str:
     new = sem.Mapping.model_validate(data)
     await _save(sem.render_mapping(new, f"corrected by the owner: {role} = {column}"), new.id)
     return f"Got it: on {name}, {role} is now {column}. The next check uses it."
+
+
+async def define_view(title: str, metric: str, by: str, window_hours: int, chart: str, words: str = "") -> str:
+    _, parsed = await current()
+    if metric not in parsed["metrics"]:
+        return f"I don't know the metric {metric!r} yet; define it first (e.g. 'define {metric} as ...')."
+    n = 1 + max([int(k.split("-")[1]) for k in parsed["views"]] or [0])
+    v = sem.View(id=f"V-{n}", title=title or f"{metric.upper()} by {by}", metric=metric, by=by,
+                 window_hours=window_hours, chart=chart if chart in ("bar", "line") else ("line" if by in ("hour", "day") else "bar"),
+                 effective_from=_now())
+    await _save(sem.render_view(v, words), v.id)
+    return f"Added the chart '{v.title}' ({metric} by {by}, last {window_hours} h). It's on your dashboard now."
+
+
+async def view_data() -> list[dict]:
+    """Every saved view with its data, computed on the connection in use."""
+    name, parsed = await current()
+    mp = parsed["mappings"].get(name)
+    out = []
+    if not mp or not parsed["views"]:
+        return out
+    src = sources.get_source(name)
+    for v in sorted(parsed["views"].values(), key=lambda x: int(x.id.split("-")[1])):
+        metric = parsed["metrics"].get(v.metric)
+        try:
+            rows = await src.query(sem.view_sql(v, mp, metric, src.dialect)) if metric else []
+            err = None if metric else f"metric {v.metric} is not defined"
+        except Exception as exc:
+            rows, err = [], str(exc)[:200]
+        out.append({**v.model_dump(), "rows": rows, "error": err, "connection": name})
+    return out
 
 
 async def define_metric(mid: str, expr: str, label: str = "", undefined_breaches: bool = False,
