@@ -1,0 +1,11 @@
+<cross-session-message from="local_82b91b1b-117f-488b-b0ca-ecca6efaf68e" from-name="Hackathon plan file build">
+Urgent small feature, since judging is happening now. Push by 4:52 and send me the hash.
+
+The user wants to ask for data by voice or text: "I should be able to add some fake data to meet the threshold ... ingest some raw data ... Eventually, it should take action."
+
+Make Intake recognise a data request: "ingest some data", "add fake/sample/random data", "simulate new data", "make some campaigns underperform", and so on. Add an intent (e.g. `simulate_data`) to its classifier. For that intent, call the same code as POST /ingest (simulate.ingest, then the immediate tick, with memory on/off respected, emitting the same bus events so the toasts fire). Reply in one or two sentences with real numbers, e.g.: "Ingested a new hour: Retargeting (CPA $88) and Phone-call (CPA $124) are over $40. Checking your standing orders now." If there are no standing orders, add: "No standing orders yet — say one, e.g. 'If CPA goes above $40 over two hours, pause it and alert me.'"
+
+This must work from /say, /tools/say (voice) and the mic. Don't change any other intent's behaviour. Test with /say against the local server, then commit "P6: ask Intake to ingest data" and push.
+
+FYI: voice failed because the ElevenLabs tools were still sending the placeholder secret (401 "bad secret") to the ngrok URL. The user is running a script that points them at Railway with the real secret.
+</cross-session-message>
