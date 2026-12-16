@@ -1,0 +1,13 @@
+whts pending in P0-P6/
+
+---
+
+<bash-input>.venv/bin/python -m agentact.cli reset && .venv/bin/python -m agentact.cli load-memory</bash-input><bash-stdout>The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints (/say, /inject, /reset, /tick, /load-memory), or stop the server first.</bash-stdout><bash-stderr></bash-stderr>
+
+---
+
+<bash-input>curl -X POST localhost:8080/load-memory</bash-input><bash-stdout>{"started":true}%</bash-stdout><bash-stderr></bash-stderr>
+
+---
+
+<bash-input>.venv/bin/python -m agentact.cli reset && .venv/bin/python -m agentact.cli load-memory</bash-input><bash-stdout>The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints (/say, /inject, /reset, /tick, /load-memory), or stop the server first.</bash-stdout><bash-stderr></bash-stderr>
