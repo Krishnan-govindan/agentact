@@ -1,0 +1,29 @@
+<bash-input>curl -X POST localhost:8080/load-memory</bash-input><bash-stdout>curl: (7) Failed to connect to localhost port 8080 after 0 ms: Couldn't connect to server</bash-stdout><bash-stderr></bash-stderr>
+
+---
+
+<cross-session-message from="local_82b91b1b-117f-488b-b0ca-ecca6efaf68e" from-name="Hackathon plan file build">
+New request from the user (it's 4:21; judging at tables starts 4:45). Push to `github` main by 4:38 at the latest, then message me the hash so I can redeploy Railway. Before you start: I committed b9a1623 myself, adding POST /transcribe, llm.transcribe(), and a MediaRecorder mic in web/index.html. The local server is PID 30260, running in the user's Terminal panel tab "agentact server"; restart it when you need to.
+
+The user's words, quoted in parts: "The mic button doesn't seem to be linked to the [ElevenLabs] voice. Make sure it's connected, and make sure that some live data is coming in." "Add one more button to ingest some random data ... it should randomly insert some data which falls under the criteria. Also, the agent should create some actions from that. Immediately, it should tell me, 'Data changed.' It should pop up some notification at the top." The floating ElevenLabs widget "sits at the bottom, so it doesn't look good." "I'd like to build an agentic demo where the users can just go and get all these actions."
+
+Build, in priority order:
+
+1. Ingest button plus notifications. These matter most.
+   - Add POST /ingest. It appends one new synthetic hour of rows for all active campaigns. Pick 1–2 random campaigns and degrade them so they breach (conversions cut about 60–80%, clicks normal, so CPA lands well over $40); the rest stay near baseline.
+   - It emits a bus event "data changed: N new rows (hour X), K campaigns now over target", then runs a tick immediately, using the same team code as /tick, with memory on/off respected.
+   - Put this in simulate.py next to inject, and keep the read-only SQL guard.
+   - Add an "Ingest live data" button next to the inject buttons.
+   - Add top-of-page toast notifications that slide in from the top and auto-dismiss after about 6 s, color-coded by agent, driven by the existing /timeline SSE stream. Toast these: data changed, a breach ("Underperforming: <campaign> CPA $X > $40 per SO-1"), Guard needs_approval, each action done (paused / email sent / call), and lesson saved.
+   - If there are no standing orders in memory, toast "Data changed. No standing orders to check yet: tell me what to watch".
+   - Add a small "Add sample order" button that sends the SO-1 sentence through /say, so it still goes through Intake into Cognee. Then a visitor can click Add sample order, then Ingest, and watch the actions happen.
+2. Live feed toggle. A switch "Live feed" (default off) makes the server's watcher loop call the same ingest every 20 s with mostly-normal data, so numbers keep moving. Use about a 1-in-3 chance of degrading one campaign.
+3. Big mic means ElevenLabs voice.
+   - Make the big mic start and stop an ElevenLabs conversation with agent `agent_2401m9xzm403frp8wxk06a9a29z0` (already served from /config), using the official browser SDK `＠elevenlabs/client` (`Conversation.startSession({agentId, onStatusChange, onModeChange, onMessage, onError})` and `endSession()`). Check the current API in the ElevenLabs docs (pages have .md versions) and load it as ESM from a CDN.
+   - Label states: "Tap to talk to AgentAct" / "Connecting…" / "Listening…" / "AgentAct speaking…".
+   - Show the agent's spoken replies as a toast or in the reply box.
+   - Remove or hide the floating `<elevenlabs-convai>` widget.
+   - If the SDK fails to load or start, fall back to the existing /transcribe recording path and show why on the label.
+
+Don't change agent logic or memory code beyond the ingest/tick wiring. Test locally: run Add sample order → Ingest and see the toasts plus the pause and actions on the timeline, then reset. Test the mic error path at least, since the browser pane blocks the microphone. Then commit "P6: ingest + live feed, toasts, ElevenLabs mic", push, and send me the hash. If something isn't solid by 4:36, push only the parts that are.
+</cross-session-message>
