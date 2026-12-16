@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y7MXXV5JBQC7MT0QGD095T",
+  "strategy": "manual-commit",
+  "branch": "v2",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".gitignore",
+    "agentact/cli.py",
+    "agentact/mcp_servers/__init__.py",
+    "agentact/mcp_servers/ads_sql.py",
+    "agentact/sample_ads.py",
+    "agentact/sources/__init__.py",
+    "agentact/sources/duck.py",
+    "agentact/sources/mcp_source.py",
+    "agentact/sources/postgres.py",
+    "config/connections.example.yaml",
+    "tests/test_sources.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 22343,
+    "cache_read_tokens": 4043397,
+    "output_tokens": 19454,
+    "api_call_count": 7
+  },
+  "redaction": {
+    "replacements": 141,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 110,
+      "key_context": 13,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
