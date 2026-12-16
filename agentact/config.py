@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     alert_email_from: str = ""
     alert_email_to: str = ""
 
+    # Access control (see agentact/security.py)
+    agentact_admin_token: str = ""
+    agentact_public_demo: bool = False
+
     # App
     port: int = 8080
     public_base_url: str = ""

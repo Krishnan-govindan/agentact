@@ -16,10 +16,10 @@ from pathlib import Path
 _BOOT_ENV = {k: os.environ.get(k) for k in ("PORT", "HOST")}
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import bus, llm, memory, orders as od, seed_memory, simulate, team, warehouse as wh
+from . import bus, llm, memory, orders as od, security, seed_memory, simulate, team, warehouse as wh
 from .agents import actor, intake
 from .config import get_settings
 
@@ -148,6 +148,9 @@ async def lifespan(app: FastAPI):
 
     bus.subscribe(fan_out)
     bus.emit("system", "server started", "memory ON; watcher loop running; all memory is read from ./.cognee")
+    if not security.token():
+        bus.emit("system", "WARNING: no login", "AGENTACT_ADMIN_TOKEN is not set, so anyone who can reach this "
+                 "server can use it. Fine on localhost; set it before exposing the app.")
     tasks = [loop.create_task(watch_loop()), loop.create_task(panel_loop())]
     try:
         yield
@@ -158,6 +161,68 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AgentAct", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def access_control(request: Request, call_next):
+    path = request.url.path
+    client = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    if request.method == "POST" and security.rate_limited(path, client):
+        return JSONResponse({"detail": "too many requests; try again in a minute"}, status_code=429)
+    verdict = security.decide(request.method, path, request.headers, request.cookies)
+    if verdict == "login":
+        return RedirectResponse("/login", status_code=303)
+    if verdict == "deny":
+        return JSONResponse({"detail": "login required"}, status_code=401)
+    return await call_next(request)
+
+
+LOGIN_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentAct · sign in</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 -apple-system,sans-serif;color:#eef0ff;
+background:radial-gradient(900px 500px at 20% 0%,rgba(139,92,246,.4),transparent 60%),linear-gradient(180deg,#1a1446,#0b1026)}
+form{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:28px;width:min(360px,90vw)}
+h1{margin:0 0 6px;font-size:22px}p{margin:0 0 16px;color:#a5abc9;font-size:13px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,.15);background:rgba(0,0,0,.3);color:#fff;font:inherit}
+button{margin-top:12px;width:100%;padding:12px;border:0;border-radius:10px;font:inherit;font-weight:700;color:#fff;cursor:pointer;
+background:linear-gradient(135deg,#8b5cf6,#ec4899)}#err{color:#fda4af;font-size:13px;min-height:18px;margin-top:8px}</style></head>
+<body><form id="f"><h1>AgentAct</h1><p>Enter the admin token set in AGENTACT_ADMIN_TOKEN.</p>
+<input id="t" type="password" autocomplete="current-password" placeholder="Admin token" required>
+<button>Sign in</button><div id="err"></div></form>
+<script>document.getElementById("f").onsubmit=async e=>{e.preventDefault();
+const r=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:document.getElementById("t").value})});
+if(r.ok)location.href="/";else document.getElementById("err").textContent=r.status===429?"Too many tries; wait a minute.":"That token is not right.";};</script>
+</body></html>"""
+
+
+class LoginIn(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page():
+    return HTMLResponse(LOGIN_HTML)
+
+
+@app.post("/login")
+async def login(body: LoginIn, request: Request):
+    if not security.token():
+        return {"ok": True, "note": "no admin token configured"}
+    if not security.check_token(body.token):
+        await asyncio.sleep(0.5)  # slow down guessing
+        raise HTTPException(401, "bad token")
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(security.SESSION_COOKIE, security.session_value(security.token()), httponly=True,
+                    samesite="strict", secure=secure, max_age=12 * 3600)
+    return resp
+
+
+@app.post("/logout")
+async def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(security.SESSION_COOKIE)
+    return resp
 
 
 async def _ingest_for_intake() -> dict:
