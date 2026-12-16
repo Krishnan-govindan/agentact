@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y8F6HRAKPB1NBN7J4V7J9P",
+  "strategy": "manual-commit",
+  "branch": "v2",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "agentact/agents/intake.py",
+    "agentact/connect.py",
+    "agentact/semantic.py",
+    "agentact/server.py",
+    "agentact/sources/duck.py",
+    "web/index.html"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 18668,
+    "cache_read_tokens": 4464944,
+    "output_tokens": 15901,
+    "api_call_count": 7
+  },
+  "redaction": {
+    "replacements": 152,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 121,
+      "key_context": 13,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
