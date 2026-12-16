@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bq344qphu</task-id>
+<tool-use-id>toolu_01JAPBe6pfTpBzXESKRGDAdK</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-krishnangovindan-Desktop-AI-AgentAct-agentact/7ac659dd-35b6-453e-9c28-e83f32f575fb/tasks/bq344qphu.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the v2 test server on port 8092 with the test store" completed (exit code 0)</summary>
+</task-notification>

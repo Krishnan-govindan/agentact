@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y8N7M1D32VES9W7S7AZSF2",
+  "strategy": "manual-commit",
+  "branch": "v2",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".env.example",
+    ".github/workflows/ci.yml",
+    "LICENSE",
+    "README.md",
+    "agentact/agents/intake.py",
+    "docker-compose.yml",
+    "requirements.txt"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 11604,
+    "cache_read_tokens": 3915514,
+    "output_tokens": 9664,
+    "api_call_count": 6
+  },
+  "redaction": {
+    "replacements": 162,
+    "layers": {
+      "betterleaks": 8,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 3,
+      "entropy": 125,
+      "key_context": 13,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
