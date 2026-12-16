@@ -12,3 +12,4 @@ web/graph.html
 .DS_Store
 data/timeline*.jsonl
 data/*.duckdb.wal
+config/connections.yaml

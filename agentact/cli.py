@@ -116,6 +116,48 @@ def cmd_approve(a) -> None:
     print(actor.approve(a.action_id, a.decision == "yes", by="owner via cli")["say"])
 
 
+def cmd_sample_db(_a) -> None:
+    import os
+
+    from . import sample_ads
+
+    dsn = os.environ.get("ADS_DB_URL")
+    if not dsn:
+        sys.exit("Set ADS_DB_URL (a Postgres URL) first.")
+    print(sample_ads.build(dsn))
+
+
+def cmd_connections(_a) -> None:
+    from . import sources
+
+    for c in sources.describe_connections():
+        print(f"{c['name']:16} {c['type']:9} {c['description']}")
+
+
+def cmd_connect_test(a) -> None:
+    import asyncio
+
+    from . import sources
+
+    async def go():
+        src = sources.get_source(a.name)
+        sch = await src.schema()
+        print(f"{a.name}: {len(sch)} table(s)")
+        for t in sch:
+            print(f"  {t['table']}: " + ", ".join(c['name'] for c in t['columns']))
+        if a.sql:
+            rows = await src.query(a.sql)
+            print(f"query -> {len(rows)} row(s)"); [print("  ", r) for r in rows[:5]]
+        try:
+            await src.query("DELETE FROM x")
+            print("WRITE NOT BLOCKED (bug)")
+        except sources.ReadOnlyViolation as exc:
+            print(f"write refused as expected: {exc}")
+        print("actions:", src.actions())
+
+    asyncio.run(go())
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="agentact")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -150,8 +192,15 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("decision", choices=["yes", "no"])
     s.set_defaults(fn=cmd_approve)
 
+    sub.add_parser("sample-db", help="load the SYNTHETIC multi-channel ads DB into $ADS_DB_URL").set_defaults(fn=cmd_sample_db)
+    sub.add_parser("connections", help="list connections from config/connections.yaml").set_defaults(fn=cmd_connections)
+    s = sub.add_parser("connect-test", help="list tables, run a query, prove writes are refused")
+    s.add_argument("name")
+    s.add_argument("--sql", default=None)
+    s.set_defaults(fn=cmd_connect_test)
+
     args = p.parse_args(argv)
-    if args.cmd != "cpa" and _server_running():
+    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test") and _server_running():
         sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
                  "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)

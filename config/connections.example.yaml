@@ -1,0 +1,44 @@
+# Data connections. Copy to config/connections.yaml (gitignored) and edit.
+# Only the admin defines connections here: an MCP connection starts a process,
+# so voice and memory can choose a connection but never define one.
+# Secrets come from .env through ${VAR}; never write them in this file.
+
+connections:
+  demo:
+    type: duckdb
+    description: Built-in SYNTHETIC demo (4 campaigns, inject spike/outage)
+
+  # A real ads database through the bundled reference MCP server.
+  ads_mcp:
+    type: mcp
+    description: Ads database via the bundled MCP server (Meta, Google, YouTube)
+    transport: stdio
+    command: python
+    args: ["-m", "agentact.mcp_servers.ads_sql"]
+    env: {ADS_DB_URL: "${ADS_DB_URL}"}
+    dialect: postgres
+    tools: {query: query, list_tables: list_tables, describe_table: describe_table}
+    query_arg: sql
+    actions: {pause_campaign: pause_campaign, resume_campaign: resume_campaign}
+
+  # The same database directly (no MCP). Use a read-only role.
+  ads_postgres:
+    type: postgres
+    description: Ads database, direct Postgres (read-only)
+    dsn_env: ADS_DB_URL
+    schemas: [ads]
+
+  # Other MCP servers work the same way; map their tool names:
+  # warehouse_pg:
+  #   type: mcp
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-postgres", "${WAREHOUSE_URL}"]
+  #   tools: {query: query}
+  # supabase:
+  #   type: mcp
+  #   transport: http
+  #   url: https://mcp.supabase.com/mcp?project_ref=${SUPABASE_PROJECT}
+  #   headers: {Authorization: "Bearer ${SUPABASE_TOKEN}"}
+  #   tools: {query: execute_sql}
+  #   query_arg: query
