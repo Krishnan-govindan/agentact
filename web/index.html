@@ -238,16 +238,46 @@ async function say() {
 $("sayBtn").onclick = say;
 $("sayText").addEventListener("keydown", e => { if (e.key === "Enter") say(); });
 
-// Voice: browser speech recognition (Chrome). Falls back to typing.
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (!SR) { $("mic").disabled = true; $("mic").title = "Speech recognition not supported in this browser"; $("micLabel").textContent = "Use Chrome to speak"; }
-$("mic").onclick = () => {
-  if (!SR) return;
-  const rec = new SR(); rec.lang = "en-US"; rec.interimResults = true;
-  $("mic").classList.add("on"); $("micLabel").textContent = "Listening…";
-  rec.onresult = (e) => { $("sayText").value = Array.from(e.results).map(r => r[0].transcript).join(""); };
-  rec.onend = () => { $("mic").classList.remove("on"); $("micLabel").textContent = "Tap to speak"; if ($("sayText").value.trim()) say(); };
+// Voice: the browser records the mic (works in any modern browser); the server transcribes it.
+let micRec = null, micChunks = [], micTimer = null;
+const micSet = (label, on) => { $("mic").classList.toggle("on", !!on); $("micLabel").textContent = label; };
+const micFail = (msg) => { micSet(msg, false); setTimeout(() => { if (!micRec) micSet("Tap to speak", false); }, 6000); };
+if (!navigator.mediaDevices || !window.MediaRecorder) {
+  $("mic").disabled = true; $("micLabel").textContent = "Mic needs https or localhost";
+}
+$("mic").onclick = async () => {
+  if (micRec && micRec.state === "recording") { micRec.stop(); return; }
+  if (micRec) return;  // still transcribing
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) {
+    const n = e && e.name;
+    micFail(n === "NotAllowedError" ? "Mic blocked: allow it in the address bar"
+          : n === "NotFoundError" ? "No microphone found" : "Mic unavailable: " + (n || e));
+    return;
+  }
+  const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  micChunks = [];
+  const rec = micRec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  rec.ondataavailable = ev => { if (ev.data && ev.data.size) micChunks.push(ev.data); };
+  rec.onstop = async () => {
+    clearTimeout(micTimer); stream.getTracks().forEach(t => t.stop());
+    const blob = new Blob(micChunks, { type: (rec.mimeType || type || "audio/webm").split(";")[0] });
+    if (blob.size < 1000) { micRec = null; micFail("Didn't catch that, try again"); return; }
+    micSet("Transcribing…", false);
+    try {
+      const r = await fetch("/transcribe", { method: "POST", headers: { "Content-Type": blob.type }, body: blob });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || ("HTTP " + r.status));
+      const text = (j.text || "").trim();
+      micRec = null;
+      if (!text) { micFail("Didn't catch that, try again"); return; }
+      $("sayText").value = text; micSet("Tap to speak", false); say();
+    } catch (e) { micRec = null; micFail("Transcription failed: " + e.message); }
+  };
   rec.start();
+  micSet("Listening… tap to stop", true);
+  micTimer = setTimeout(() => { if (rec.state === "recording") rec.stop(); }, 15000);
 };
 
 $("spike").onclick = () => api("/inject", {scenario: "cpa_spike"}).then(refresh);

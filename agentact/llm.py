@@ -21,6 +21,18 @@ def _client() -> OpenAI:
     return OpenAI(api_key=key, timeout=45, max_retries=1)
 
 
+def transcribe(audio: bytes, filename: str) -> str:
+    """Speech to text for the web mic (any browser records; the server transcribes)."""
+    try:
+        resp = _client().audio.transcriptions.create(
+            model="gpt-4o-mini-transcribe", file=(filename, audio), language="en")
+        return (getattr(resp, "text", "") or "").strip()
+    except LLMError:
+        raise
+    except Exception as exc:  # network, quota, unsupported audio
+        raise LLMError(f"{type(exc).__name__}: {exc}") from exc
+
+
 def chat_json(system: str, user: str) -> dict:
     try:
         resp = _client().chat.completions.create(

@@ -19,7 +19,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import bus, memory, orders as od, seed_memory, simulate, team, warehouse as wh
+from . import bus, llm, memory, orders as od, seed_memory, simulate, team, warehouse as wh
 from .agents import actor, intake
 from .config import get_settings
 
@@ -178,6 +178,30 @@ async def health():
 async def say(body: SayIn):
     res = await intake.handle(body.text, session_id=body.session_id, channel="web", background=True)
     return {"reply": res["reply"], "intent": res.get("intent"), "id": res.get("id")}
+
+
+_AUDIO_EXT = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3",
+              "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/aac": "m4a",
+              "audio/x-m4a": "m4a"}
+
+
+@app.post("/transcribe")
+async def transcribe_audio(request: Request):
+    """The web mic records audio in the browser; this turns it into text for /say."""
+    ctype = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip().lower()
+    ext = _AUDIO_EXT.get(ctype)
+    if not ext:
+        raise HTTPException(415, f"unsupported audio type {ctype}")
+    data = await request.body()
+    if len(data) < 200:
+        raise HTTPException(400, "no audio")
+    if len(data) > 8_000_000:
+        raise HTTPException(413, "audio too long (about 1 minute max)")
+    try:
+        text = await asyncio.to_thread(llm.transcribe, data, f"speech.{ext}")
+    except llm.LLMError as exc:
+        raise HTTPException(502, f"transcription failed: {exc}")
+    return {"text": text[:2000]}
 
 
 @app.post("/inject")
