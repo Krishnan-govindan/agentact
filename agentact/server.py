@@ -24,7 +24,7 @@ from .agents import actor, intake
 from .config import get_settings
 
 ROOT = Path(__file__).resolve().parent.parent
-LOCK_FILE = ROOT / ".cognee" / "server.lock"
+LOCK_FILE = Path(os.environ.get("AGENTACT_COGNEE_DIR") or ROOT / ".cognee").resolve() / "server.lock"
 
 STATE = {
     "memory": True,
@@ -320,7 +320,7 @@ async def tick():
 
 @app.post("/approve")
 async def approve(body: ApproveIn):
-    return actor.approve(body.action_id, body.decision == "yes", by="owner via web")
+    return await actor.approve(body.action_id, body.decision == "yes", by="owner via web")
 
 
 @app.post("/mode")
@@ -435,7 +435,7 @@ async def tools_say(body: SayIn, x_agentact_secret: str | None = Header(default=
 @app.post("/tools/approve")
 async def tools_approve(body: ApproveIn, x_agentact_secret: str | None = Header(default=None)):
     _check_secret(x_agentact_secret)
-    return {"say": actor.approve(body.action_id, body.decision == "yes", by="owner via phone")["say"]}
+    return {"say": (await actor.approve(body.action_id, body.decision == "yes", by="owner via phone"))["say"]}
 
 
 def main() -> None:

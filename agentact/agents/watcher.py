@@ -40,6 +40,9 @@ class WatchResult:
     lessons_seen: dict = field(default_factory=dict)
     breaches: list[Breach] = field(default_factory=list)
     metric_defs: dict = field(default_factory=dict)
+    source: object = None          # a connected Source when not on the demo
+    source_name: str = "demo"
+    mapping: object = None
 
 
 def _in_cooldown(order_id: str, campaign_id: str) -> bool:
@@ -53,6 +56,50 @@ def _in_cooldown(order_id: str, campaign_id: str) -> bool:
         [order_id, campaign_id],
     )
     return rows[0]["n"] > 0
+
+
+async def _watch_source(res: WatchResult, semp: dict) -> WatchResult:
+    """Orders compiled through the semantic layer (Cognee) and run on the connected source."""
+    from .. import semantic as sem, sources
+
+    mp = semp["mappings"].get(res.source_name)
+    bus.emit("watcher", "recall semantics", f"connection {res.source_name}; mapping "
+             f"{'found' if mp else 'MISSING'}; metrics {sorted(semp['metrics'])}")
+    if not mp:
+        bus.emit("watcher", "idle", f"no table mapping for {res.source_name}; say 'use {res.source_name}' to map it")
+        return res
+    try:
+        src = sources.get_source(res.source_name)
+    except sources.SourceError as exc:
+        bus.emit("watcher", "source error", str(exc))
+        return res
+    res.source, res.mapping = src, mp
+    for order in res.orders.values():
+        metric = semp["metrics"].get(order.metric)
+        if not metric:
+            bus.emit("watcher", "skip order", f"{order.id}: metric '{order.metric}' is not defined; say 'define {order.metric} as ...'")
+            continue
+        try:
+            sql = sem.compile_order(order, metric, mp, src.dialect)
+            rows = await src.query(sql)
+        except Exception as exc:
+            bus.emit("watcher", "SQL error", f"{order.id} on {res.source_name}: {str(exc)[:200]}")
+            continue
+        bus.emit("watcher", "evaluate", f"{order.id} v{order.version} ({order.metric} {order.op} {order.threshold:g} "
+                 f"over {order.window_hours}h) on {res.source_name}: {len(rows)} campaign(s) trip", sql=sql)
+        for r in rows:
+            if _in_cooldown(order.id, r["campaign_id"]):
+                bus.emit("watcher", "cooldown", f"{order.id} x {r['campaign_id']} fired recently; skipped")
+                continue
+            res.breaches.append(Breach(
+                order=order, campaign_id=r["campaign_id"], name=r.get("name") or r["campaign_id"],
+                objective=r.get("objective") or "", spend=r.get("spend") or 0, clicks=r.get("clicks") or 0,
+                conversions=r.get("conversions") or 0, value=r.get("value"), sql=sql))
+    if res.breaches:
+        bus.emit("watcher", "BREACH", ", ".join(
+            f"{b.order.id}:{b.campaign_id} ({'no conversions' if b.value is None else f'{b.order.metric}={b.value}'})"
+            for b in res.breaches))
+    return res
 
 
 async def watch(use_memory: bool = True) -> WatchResult:
@@ -70,6 +117,11 @@ async def watch(use_memory: bool = True) -> WatchResult:
         if not res.orders:
             bus.emit("watcher", "idle", "no standing orders on file; doing nothing (never guess)")
             return res
+        from .. import connect, sources
+
+        res.source_name, semp = await connect.current()
+        if res.source_name != "demo":
+            return await _watch_source(res, semp)
         ctx = await memory.recall_items(
             "METRIC definitions and SQL for cpa cvr ctr", ["context"], top_k=12
         )

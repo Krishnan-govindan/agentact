@@ -17,7 +17,10 @@ MAX_TEXT = 2000
 SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
- "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "other",
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "other",
+ "connection": "name" | null,
+ "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false}} | null,
+ "mapping": {{"role": "spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name", "column": "col"}} | null,
  "order": {{"metric": "cpa|cvr|ctr|spend|conversions|clicks", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
             "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "actions": [..], "replaces_id": null}} | null,
  "constraint": {{"applies_to": {{"campaign_id": null, "objective": null, "channel": null}},
@@ -33,6 +36,13 @@ Rules:
 - lesson: a correction or explanation of what a situation means and what to do instead
   ("No. When every campaign drops to zero at once, that's broken tracking; don't pause, open a ticket and call me").
 - question: anything asking for information. approval: yes/no on a pending action.
+- use_connection: switch data source, e.g. "use the ads database", "connect to ads_mcp", "go back to the demo".
+  connection must be one of the available connections listed below.
+- define_metric: define or change a metric, e.g. "define CPM as spend per thousand impressions",
+  "ROAS is revenue divided by spend". expr may use ONLY spend, impressions, clicks, conversions, revenue,
+  numbers, + - * / and SUM, NULLIF (always NULLIF the denominator). id is short lowercase (cpm, roas, cpa).
+  undefined_breaches true only for cost-per metrics where zero conversions with spend should count as bad.
+- map_column: the owner says which column holds something, e.g. "conversions are the purchases column".
 - simulate_data: the owner asks for new (fake, sample, random, live, raw) data to arrive: "ingest some data",
   "add fake data", "simulate new data", "make some campaigns underperform", "push data that meets the threshold".
 - actions vocabulary (use only these): {", ".join(od.ACTIONS)}.
@@ -100,7 +110,10 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
     bus.emit("intake", "recall", f"standing_orders + lessons: {len(items)} records, active ids {sorted(existing) or 'none'}")
     pending = _pending_actions()
 
-    ctx = "Existing records from memory:\n" + (
+    from .. import sources as _sources
+
+    conn_names = ", ".join(c["name"] for c in _sources.describe_connections())
+    ctx = f"Available connections: {conn_names}\nExisting records from memory:\n" + (
         "\n".join(f"- {r.id}: {r.model_dump_json(exclude_none=True)}" for r in existing.values()) or "- none"
     )
     if pending:
@@ -117,13 +130,30 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
 
     if intent == "simulate_data":
         return await _simulate_data(parsed)
+    if intent in ("use_connection", "define_metric", "map_column"):
+        from .. import connect
+
+        try:
+            if intent == "use_connection":
+                reply = await connect.use_connection(str(out.get("connection") or ""), text)
+            elif intent == "define_metric":
+                md = out.get("metric_def") or {}
+                reply = await connect.define_metric(str(md.get("id", "")).lower(), str(md.get("expr", "")),
+                                                    str(md.get("label", "")), bool(md.get("undefined_breaches")), text)
+            else:
+                mpd = out.get("mapping") or {}
+                reply = await connect.map_column(str(mpd.get("role", "")), str(mpd.get("column", "")), text)
+        except Exception as exc:  # validation errors read back plainly; nothing unsafe is saved
+            reply = f"I couldn't apply that: {str(exc)[:200]}"
+        bus.emit("intake", "answered", reply)
+        return {"intent": intent, "reply": reply}
     if intent == "question":
         return await answer(text, session_id)
     if intent == "approval":
         from . import actor
 
         a = out.get("approval") or {}
-        res = actor.approve(a.get("action_id") or "all", a.get("decision") == "yes", by=f"owner via {channel}")
+        res = await actor.approve(a.get("action_id") or "all", a.get("decision") == "yes", by=f"owner via {channel}")
         return {"intent": intent, "reply": res["say"]}
     if intent not in ("new_order", "constraint", "lesson"):
         return {"intent": intent, "reply": readback or "Noted, but that isn't an order, lesson or question."}

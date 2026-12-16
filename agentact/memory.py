@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-COGNEE_DIR = ROOT / ".cognee"
+COGNEE_DIR = Path(os.environ.get("AGENTACT_COGNEE_DIR") or ROOT / ".cognee").resolve()
 
 # Quiet logs and a simpler local setup; set before cognee is imported.
 os.environ.setdefault("LOG_LEVEL", "ERROR")
@@ -40,7 +40,7 @@ def _llm_key() -> None:
 
 _llm_key()
 
-DATASETS = ["context", "incidents", "standing_orders", "lessons", "checkpoints"]
+DATASETS = ["context", "incidents", "standing_orders", "lessons", "checkpoints", "semantics"]
 
 
 @dataclass

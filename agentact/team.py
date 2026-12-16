@@ -12,8 +12,9 @@ async def tick(use_memory: bool = True, dry_run: bool = False, background_write:
     if not w.breaches:
         bus.emit("team", "quiet", "no breaches")
         return {"breaches": 0}
-    d = await investigator.investigate(w.breaches, use_memory)
+    d = await investigator.investigate(w.breaches, use_memory, source=w.source, mapping=w.mapping)
     verdicts = await guard.check(d, use_memory)
-    out = await actor.act(d, verdicts, dry_run=dry_run, use_memory=use_memory, background_write=background_write)
+    out = await actor.act(d, verdicts, dry_run=dry_run, use_memory=use_memory, background_write=background_write,
+                          source=w.source)
     out.update(breaches=len(w.breaches), kind=d.kind, lessons=[l.id for l in d.lessons_applied])
     return out

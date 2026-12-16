@@ -5,6 +5,7 @@ Reads no memory. Writes `incidents` (what happened and the outcome).
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import datetime, timezone
 
@@ -59,8 +60,16 @@ def _execute(a: dict, d: Diagnosis, inc: str, how: str) -> tuple[bool, str]:
     return False, "unknown action"
 
 
+async def _execute_on_source(source, a: dict, inc: str) -> tuple[bool, str]:
+    res = await source.act(a["type"], {"campaign_id": a["campaign_id"], "reason": f"AgentAct {inc}"})
+    ok = bool(res.get("ok"))
+    bus.emit("actor", ("paused" if a["type"] == "pause_campaign" else "resumed") if ok else f"{a['type']} FAILED",
+             f"{a['campaign_id']} on {source.name}" + ("" if ok else f": {res.get('error', res)}"))
+    return ok, f"{a['type']} via {source.name}"
+
+
 async def act(d: Diagnosis, verdicts: list[Verdict], dry_run: bool = False, use_memory: bool = True,
-              background_write: bool = False) -> dict:
+              background_write: bool = False, source=None) -> dict:
     inc = _next_incident_id()
     how = _how(d)
     lesson_ids = ",".join(l.id for l in d.lessons_applied) or None
@@ -70,7 +79,8 @@ async def act(d: Diagnosis, verdicts: list[Verdict], dry_run: bool = False, use_
         label = f"{a['type']}:{a.get('campaign_id') or 'all'}"
         common = dict(agent="actor", action_type=a["type"], campaign_id=a.get("campaign_id"),
                       order_id=a["order_id"], lesson_id=a.get("lesson_id") or a.get("forbidden_by") or lesson_ids,
-                      incident_id=inc, reason="; ".join(v.reasons), detail={"how": how})
+                      incident_id=inc, reason="; ".join(v.reasons),
+                      detail={"how": how, "connection": source.name if source is not None else "demo"})
         if dry_run:
             if v.decision != "block":
                 wh.log_action(status="dry_run", **common)
@@ -83,7 +93,10 @@ async def act(d: Diagnosis, verdicts: list[Verdict], dry_run: bool = False, use_
             aid = wh.log_action(status="needs_approval", **common)
             out["pending"].append(f"{label} ({aid})")
         else:
-            ok, what = _execute(a, d, inc, how)
+            if source is not None and a["type"] in CHANGES:
+                ok, what = await _execute_on_source(source, a, inc)
+            else:
+                ok, what = _execute(a, d, inc, how)
             wh.log_action(status="done" if ok else "failed", channel=what, **common)
             (out["done"] if ok else out["blocked"]).append(label)
 
@@ -137,7 +150,7 @@ async def _write_incident(record: str, inc: str) -> None:
         bus.emit("actor", "incident write FAILED", f"{inc}: {str(exc)[:160]}")
 
 
-def approve(action_id: str, yes: bool, by: str = "owner") -> dict:
+async def approve(action_id: str, yes: bool, by: str = "owner") -> dict:
     """Approve or reject one pending action, or 'all' pending since the last reset."""
     pending = wh.select(
         """SELECT * FROM actions_log WHERE status = 'needs_approval' AND ts > coalesce(
@@ -151,7 +164,18 @@ def approve(action_id: str, yes: bool, by: str = "owner") -> dict:
     for p in pending:
         if yes:
             ok = True
-            if p["action_type"] == "pause_campaign":
+            conn = "demo"
+            try:
+                conn = (json.loads(p.get("detail") or "{}") or {}).get("connection", "demo")
+            except (TypeError, ValueError):
+                pass
+            if conn != "demo" and p["action_type"] in CHANGES:
+                from .. import sources
+
+                ok, _ = await _execute_on_source(sources.get_source(conn),
+                                                 {"type": p["action_type"], "campaign_id": p["campaign_id"]},
+                                                 p.get("incident_id") or "")
+            elif p["action_type"] == "pause_campaign":
                 ok = wh.pause_campaign(p["campaign_id"])
             elif p["action_type"] == "resume_campaign":
                 ok = wh.resume_campaign(p["campaign_id"])

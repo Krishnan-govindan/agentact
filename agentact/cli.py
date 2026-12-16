@@ -113,7 +113,9 @@ def cmd_approve(a) -> None:
     from .agents import actor
 
     bus.echo()
-    print(actor.approve(a.action_id, a.decision == "yes", by="owner via cli")["say"])
+    from . import memory
+
+    print(memory.run(actor.approve(a.action_id, a.decision == "yes", by="owner via cli"))["say"])
 
 
 def cmd_sample_db(_a) -> None:
@@ -209,7 +211,7 @@ def main(argv: list[str] | None = None) -> None:
 def _server_running() -> bool:
     import os
 
-    lock = ROOT / ".cognee" / "server.lock"
+    lock = Path(os.environ.get("AGENTACT_COGNEE_DIR") or ROOT / ".cognee").resolve() / "server.lock"
     if not lock.exists():
         return False
     try:

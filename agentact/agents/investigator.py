@@ -57,11 +57,22 @@ def _clicks_range(context_texts: list[str]) -> tuple[float, float] | None:
     return None
 
 
+async def _source_facts(source, mapping, window: int) -> dict:
+    from .. import semantic as sem
+
+    rows = await source.query(sem.facts_sql(mapping, window, source.dialect))
+    active = [{"campaign_id": r["campaign_id"], "objective": r.get("objective"), "spend": r.get("spend") or 0,
+               "clicks": r.get("clicks") or 0, "conv": r.get("conv") or 0,
+               "clicks_ratio": round((r.get("clicks") or 0) / r["base_clicks"], 2) if r.get("base_clicks") else None}
+              for r in rows]
+    return {"window_hours": window, "active": active}
+
+
 async def investigate(breaches: list[Breach], use_memory: bool = True,
-                      lessons: dict | None = None) -> Diagnosis:
+                      lessons: dict | None = None, source=None, mapping=None) -> Diagnosis:
     d = Diagnosis(breaches=breaches)
     window = max(b.order.window_hours for b in breaches)
-    facts = _facts(window)
+    facts = await _source_facts(source, mapping, window) if source is not None else _facts(window)
     d.facts = facts
     active = facts["active"]
     breaching = sorted({b.campaign_id for b in breaches})

@@ -67,6 +67,12 @@ async def load_all(only: list[str] | None = None) -> dict:
         "standing_orders": [PLACEHOLDERS["standing_orders"]],
         "lessons": [PLACEHOLDERS["lessons"]],
     }
+    from . import semantic
+
+    plan["semantics"] = semantic.default_metric_records() + [
+        'SOURCE IN USE: connection demo (the built-in SYNTHETIC data)\n'
+        'JSON: {"kind": "source_choice", "id": "SRC", "version": 1, "connection": "demo", '
+        '"effective_from": "2026-01-01T00:00:00Z"}']
     cps = checkpoint_docs()
     if cps:
         plan["checkpoints"] = cps
