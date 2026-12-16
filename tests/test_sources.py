@@ -6,7 +6,7 @@ import pytest
 
 from agentact.sources import ReadOnlyViolation, get_source, guard_sql
 
-OK = ["SELECT 1", "WITH x AS (SELECT 1 a) SELECT * FROM x", "SELECT a FROM t UNION SELECT b FROM u"]
+OK = ["SELECT 1", "WITH x AS (SELECT 1 a) SELECT * FROM x", "SELECT a FROM t UNION ALL SELECT b FROM u"]
 PG_OK = "select sum(cost_usd)/nullif(sum(purchases),0) from ads.ad_insights where event_hour >= now() - interval '2 hours'"
 BAD = ["DELETE FROM t", "DROP TABLE t", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1",
        "SELECT 1; DROP TABLE t", "SELECT * INTO new_t FROM t", "CREATE TABLE t (a int)", "", "COPY t TO '/tmp/x'"]
