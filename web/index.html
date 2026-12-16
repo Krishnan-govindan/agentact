@@ -116,6 +116,21 @@
   code { color: #f5d0fe; }
   a { color: #c4b5fd; }
   ::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 8px; }
+  #toasts { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(560px, 92vw); pointer-events: none; }
+  .toast { pointer-events: auto; padding: 12px 16px; border-radius: 14px; color: #fff; font-weight: 600; box-shadow: 0 14px 40px rgba(0,0,0,.45);
+    background: rgba(17,24,39,.92); border: 1px solid rgba(255,255,255,.15); border-left: 6px solid var(--system); backdrop-filter: blur(10px);
+    animation: toastin .35s cubic-bezier(.2,.9,.3,1.2); }
+  .toast small { display: block; font-weight: 500; color: #cbd5e1; margin-top: 2px; }
+  .toast.out { animation: toastout .4s ease-in forwards; }
+  @keyframes toastin { from { transform: translateY(-40px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes toastout { to { transform: translateY(-30px); opacity: 0; } }
+  .toast.t-system { border-left-color: var(--accent3); } .toast.t-watcher { border-left-color: var(--watcher); }
+  .toast.t-investigator { border-left-color: var(--investigator); } .toast.t-guard { border-left-color: var(--guard); }
+  .toast.t-actor { border-left-color: var(--actor); } .toast.t-intake { border-left-color: var(--intake); } .toast.t-memory { border-left-color: var(--memory); }
+  #ingest { border-color: rgba(6,182,212,.6); background: linear-gradient(135deg, rgba(6,182,212,.35), rgba(139,92,246,.35)); color: #fff; font-weight: 700; }
+  #sampleOrder { border-color: rgba(167,139,250,.6); background: rgba(167,139,250,.18); color: #ede9fe; }
+  #liveSwitch .knob { background: linear-gradient(90deg, #06b6d4, #8b5cf6); }
+  #liveSwitch.off .knob { background: #475569; }
   @media (max-width: 1100px) {
     main { grid-template-columns: minmax(0, 1fr); padding: 16px 14px 140px; }
     main > div, section { min-width: 0; }
@@ -140,20 +155,24 @@
   <span class="tag">Say it once; it watches your data and acts for you.</span>
   <span class="badge">SYNTHETIC campaign data</span>
   <span class="spacer"></span>
-  <span class="live">Talk to the voice agent bottom-right, or tap the mic</span>
+  <span class="live">Tap the mic to talk to AgentAct</span>
   <span class="status" id="tickStatus"></span>
+  <label class="switch off" id="liveSwitch" title="Live feed: a new synthetic hour arrives every 20 s">
+    <span class="knob"></span><span id="liveLabel">Live feed OFF</span>
+  </label>
   <label class="switch" id="memSwitch" title="Memory off: no recall at all; ticks are dry runs of the naive rule">
     <span class="knob"></span><span id="memLabel">Memory ON</span>
   </label>
 </header>
+<div id="toasts"></div>
 <main>
   <div>
     <section>
       <h2>Talk to AgentAct <small>orders, lessons, questions; type or use the mic</small></h2>
       <div class="say">
         <div class="micwrap">
-          <button class="mic" id="mic" title="Speak (browser speech recognition)" aria-label="Tap to speak">🎙</button>
-          <span class="miclabel" id="micLabel">Tap to speak</span>
+          <button class="mic" id="mic" title="Speak (browser speech recognition)" aria-label="Tap to talk to AgentAct">🎙</button>
+          <span class="miclabel" id="micLabel">Tap to talk to AgentAct</span>
         </div>
         <div class="sayfield">
           <input id="sayText" maxlength="2000" placeholder="If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack.">
@@ -170,6 +189,8 @@
         <tbody id="camps"></tbody>
       </table>
       <div class="row" style="margin-top:10px">
+        <button id="ingest">⚡ Ingest live data</button>
+        <button id="sampleOrder">+ Add sample order</button>
         <button id="spike">Inject: CPA spike</button>
         <button id="outage">Inject: tracking outage</button>
         <button id="reset">Reset</button>
@@ -241,11 +262,13 @@ $("sayText").addEventListener("keydown", e => { if (e.key === "Enter") say(); })
 // Voice: the browser records the mic (works in any modern browser); the server transcribes it.
 let micRec = null, micChunks = [], micTimer = null;
 const micSet = (label, on) => { $("mic").classList.toggle("on", !!on); $("micLabel").textContent = label; };
-const micFail = (msg) => { micSet(msg, false); setTimeout(() => { if (!micRec) micSet("Tap to speak", false); }, 6000); };
+const MIC_IDLE = "Tap to talk to AgentAct";
+const micFail = (msg) => { micSet(msg, false); setTimeout(() => { if (!micRec && !elConv) micSet(MIC_IDLE, false); }, 6000); };
 if (!navigator.mediaDevices || !window.MediaRecorder) {
   $("mic").disabled = true; $("micLabel").textContent = "Mic needs https or localhost";
 }
-$("mic").onclick = async () => {
+const recordFallback = async (why) => {
+  if (why) toast("guard", "Voice agent unavailable", why + " (recording instead)");
   if (micRec && micRec.state === "recording") { micRec.stop(); return; }
   if (micRec) return;  // still transcribing
   let stream;
@@ -272,7 +295,7 @@ $("mic").onclick = async () => {
       const text = (j.text || "").trim();
       micRec = null;
       if (!text) { micFail("Didn't catch that, try again"); return; }
-      $("sayText").value = text; micSet("Tap to speak", false); say();
+      $("sayText").value = text; micSet(MIC_IDLE, false); say();
     } catch (e) { micRec = null; micFail("Transcription failed: " + e.message); }
   };
   rec.start();
@@ -285,6 +308,11 @@ $("outage").onclick = () => api("/inject", {scenario: "tracking_outage"}).then(r
 $("reset").onclick = () => api("/reset", {}).then(refresh);
 $("tick").onclick = () => api("/tick", {}).then(refresh);
 $("memSwitch").onclick = () => api("/mode", {memory: !memoryOn}).then(refresh);
+let liveOn = false;
+$("liveSwitch").onclick = () => api("/mode", {live_feed: !liveOn}).then(refresh);
+$("ingest").onclick = () => { toast("system", "Ingesting a new hour of data…"); api("/ingest", {}).then(refresh).catch(e => toast("guard", "Ingest failed", e.message)); };
+const SAMPLE_ORDER = "If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack.";
+$("sampleOrder").onclick = () => { $("sayText").value = SAMPLE_ORDER; say(); };
 async function approve(id, decision) { await api("/approve", {action_id: id, decision}); refresh(); }
 
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
@@ -301,6 +329,9 @@ async function refresh() {
   let s;
   try { s = await api("/state"); } catch (e) { $("tickStatus").textContent = "server unreachable"; return; }
   memoryOn = s.memory;
+  liveOn = !!s.live_feed;
+  $("liveSwitch").classList.toggle("off", !liveOn);
+  $("liveLabel").textContent = liveOn ? "Live feed ON" : "Live feed OFF";
   $("memSwitch").classList.toggle("off", !memoryOn);
   $("memLabel").textContent = memoryOn ? "Memory ON" : "Memory OFF (dry run)";
   $("tickStatus").textContent = s.tick_running ? "agents working…" : (s.last_tick ? "last tick " + s.last_tick.at.slice(11, 19) + " UTC" : "");
@@ -365,7 +396,36 @@ function show(div) {
 
 // Idle watcher ticks (no breach) collapse into one line that updates in place.
 let buffer = null, idleLine = null;
+const PAGE_T0 = Date.now();
+function toast(agent, text, sub) {
+  const d = document.createElement("div");
+  d.className = "toast t-" + agent;
+  d.innerHTML = esc(text) + (sub ? `<small>${esc(sub)}</small>` : "");
+  const box = $("toasts");
+  box.prepend(d);
+  while (box.children.length > 4) box.lastChild.remove();
+  setTimeout(() => { d.classList.add("out"); setTimeout(() => d.remove(), 450); }, 6000);
+}
+function toastFor(ev) {
+  if (Date.parse(ev.ts) < PAGE_T0 - 3000) return;  // no toasts for history replayed on load
+  const d = ev.data || {};
+  if (ev.step === "data changed") {
+    if (d.orders === 0) toast("system", "Data changed. No standing orders to check yet", "Tell me what to watch, or click + Add sample order");
+    else toast("system", "Data changed", ev.detail);
+  } else if (ev.step === "BREACH") {
+    const re = /(SO-[\w-]+):(\w+) \((?:cpa=([\d.]+)|no conversions)\)/g; let m;
+    while ((m = re.exec(ev.detail))) toast("watcher", `Underperforming: ${m[2]}`, m[3] ? `CPA $${m[3]} > $${threshold ?? 40} per ${m[1]}` : `no conversions while spending, per ${m[1]}`);
+  } else if (ev.step === "verdicts" && d.verdicts) {
+    const na = d.verdicts.filter(v => v.decision === "needs_approval");
+    if (na.length) toast("guard", `Needs your approval: ${na.length} action(s)`, na[0].reasons.join("; "));
+  } else if (ev.agent === "actor" && ev.step === "paused") toast("actor", `Paused ${ev.detail}`, "per the standing order");
+  else if (ev.agent === "actor" && /^email/.test(ev.step)) toast("actor", "Tracking ticket email " + (ev.step.includes("stub") ? "(stub)" : "sent"), ev.detail);
+  else if (ev.agent === "actor" && /^phone call/.test(ev.step)) toast("actor", "Calling the owner" + (ev.step.includes("stub") ? " (stub)" : ""), ev.detail);
+  else if (ev.agent === "actor" && ev.step === "DRY RUN") toast("actor", "Memory OFF: dry run", ev.detail);
+  else if (ev.agent === "intake" && ev.step === "saved to memory") toast("intake", (/^L-/.test(ev.detail) ? "Lesson saved: " : "Saved to memory: ") + ev.detail.split(" ")[0], "stored in Cognee");
+}
 function addEvent(ev) {
+  try { toastFor(ev); } catch (e) {}
   if (ev.agent === "team" && ev.step === "tick") { buffer = [ev]; return; }
   if (buffer) {
     if (ev.agent === "team" && ev.step === "quiet") {
@@ -389,17 +449,42 @@ function addEvent(ev) {
   if (["actor", "intake", "system"].includes(ev.agent)) refresh();
 }
 
-// ElevenLabs voice agent widget: agent id comes from the server's config (.env), not the page.
-fetch("/config").then(r => r.json()).then(cfg => {
-  if (!cfg.elevenlabs_agent_id) return;
-  const w = document.createElement("elevenlabs-convai");
-  w.setAttribute("agent-id", cfg.elevenlabs_agent_id);
-  w.setAttribute("variant", "expanded");
-  document.body.appendChild(w);
-  const sc = document.createElement("script");
-  sc.src = "https://unpkg.com/@elevenlabs/convai-widget-embed"; sc.async = true; sc.type = "text/javascript";
-  document.body.appendChild(sc);
-}).catch(() => {});
+// Big mic = an ElevenLabs conversation with the AgentAct voice agent (official @elevenlabs/client SDK).
+// The agent id comes from the server's config (.env). If the SDK or the mic fails, fall back to
+// recording + /transcribe and say why on the label.
+let elConv = null, elStarting = false, elAgentId = null;
+$("mic").onclick = async () => {
+  if (elConv) { const c = elConv; elConv = null; try { await c.endSession(); } catch (e) {} micSet(MIC_IDLE, false); return; }
+  if (micRec) return recordFallback();
+  if (elStarting) return;
+  if (!elAgentId) return recordFallback("no voice agent configured");
+  elStarting = true; micSet("Connecting…", true);
+  try {
+    const { Conversation } = await import("https://esm.sh/@elevenlabs/client");
+    elConv = await Conversation.startSession({
+      agentId: elAgentId,
+      onStatusChange: (st) => { const v = (st && st.status) || st; if (v === "disconnected") { elConv = null; micSet(MIC_IDLE, false); } },
+      onModeChange: (m) => { const v = (m && m.mode) || m; if (elConv) micSet(v === "speaking" ? "AgentAct speaking…" : "Listening…", true); },
+      onMessage: (msg) => {
+        const text = msg && (msg.message || msg.text); const who = msg && (msg.source || msg.role);
+        if (!text) return;
+        if (who === "ai" || who === "agent") { $("reply").style.display = "block"; $("reply").textContent = text; toast("intake", "AgentAct says", text); }
+        else { $("sayText").value = text; }
+      },
+      onError: (e) => toast("guard", "Voice error", String((e && e.message) || e)),
+    });
+    micSet("Listening…", true);
+  } catch (e) {
+    elConv = null;
+    const why = (e && (e.name === "NotAllowedError" ? "microphone blocked" : (e.message || e.name))) || String(e);
+    micSet("Voice agent unavailable: " + why, false);
+    elStarting = false;
+    return recordFallback(why);
+  }
+  elStarting = false;
+};
+
+fetch("/config").then(r => r.json()).then(cfg => { elAgentId = cfg.elevenlabs_agent_id || null; }).catch(() => {});
 
 const es = new EventSource("/timeline");
 es.onmessage = (m) => addEvent(JSON.parse(m.data));

@@ -29,6 +29,7 @@ LOCK_FILE = ROOT / ".cognee" / "server.lock"
 STATE = {
     "memory": True,
     "auto_watch": True,
+    "live_feed": False,
     "panel": {"orders": [], "constraints": [], "lessons": [], "recalled_at": None, "records": []},
     "last_tick": None,
 }
@@ -56,8 +57,24 @@ async def watch_loop() -> None:
     interval = max(10, int(get_settings().watch_interval_seconds))
     while True:
         await asyncio.sleep(interval)
-        if STATE["auto_watch"] and not _tick_lock.locked():
+        if STATE["live_feed"] and not _tick_lock.locked():
+            import random as _r
+            await do_ingest(1 if _r.random() < 1 / 3 else 0, reason="live feed")
+        elif STATE["auto_watch"] and not _tick_lock.locked():
             await run_tick("watcher loop")
+
+
+async def do_ingest(n_bad: int | None = None, reason: str = "ingest") -> dict:
+    """New synthetic data arrives, the UI is told, and the team checks it right away."""
+    info = simulate.ingest(n_bad)
+    await refresh_panel()
+    n_orders = len(STATE["panel"]["orders"])
+    bus.emit("system", "data changed",
+             f"{info['new_rows']} new rows ({info.get('hour')}); {len(info.get('over_40', []))} campaign(s) now over $40 CPA"
+             + (f" ({', '.join(info['over_40'])})" if info.get("over_40") else ""),
+             orders=n_orders, over=info.get("over_40", []), source=reason)
+    out = await run_tick(reason)
+    return {**info, "tick": out}
 
 
 async def refresh_panel() -> None:
@@ -156,6 +173,7 @@ class ApproveIn(BaseModel):
 class ModeIn(BaseModel):
     memory: bool | None = None
     auto_watch: bool | None = None
+    live_feed: bool | None = None
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -238,7 +256,16 @@ async def mode(body: ModeIn):
                  else "no recall at all; ticks are dry runs of the naive baseline rule")
     if body.auto_watch is not None:
         STATE["auto_watch"] = body.auto_watch
-    return {"memory": STATE["memory"], "auto_watch": STATE["auto_watch"]}
+    if body.live_feed is not None:
+        STATE["live_feed"] = body.live_feed
+        bus.emit("system", "live feed " + ("ON" if body.live_feed else "OFF"),
+                 "a new synthetic hour arrives every watcher cycle" if body.live_feed else "data stays put")
+    return {"memory": STATE["memory"], "auto_watch": STATE["auto_watch"], "live_feed": STATE["live_feed"]}
+
+
+@app.post("/ingest")
+async def ingest():
+    return await do_ingest(None, reason="ingest")
 
 
 @app.post("/load-memory")
@@ -270,7 +297,7 @@ async def state():
         c["objective"] = objectives.get(c["campaign_id"])
     return json.loads(json.dumps({
         "campaigns": camps, "pending": pending, "recent": recent, "panel": STATE["panel"],
-        "memory": STATE["memory"], "auto_watch": STATE["auto_watch"],
+        "memory": STATE["memory"], "auto_watch": STATE["auto_watch"], "live_feed": STATE["live_feed"],
         "tick_running": _tick_lock.locked(), "last_tick": STATE["last_tick"],
         "settings": {"email": get_settings().email_on, "slack": get_settings().slack_on,
                      "phone": get_settings().phone_on, "aisa": get_settings().aisa_on},

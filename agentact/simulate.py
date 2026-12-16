@@ -150,6 +150,70 @@ def inject(scenario: str) -> dict:
     return {"scenario": scenario, "campaigns": targets, "changed_rows": len(rows)}
 
 
+def ingest(n_bad: int | None = None) -> dict:
+    """Live feed: a new hour of SYNTHETIC rows arrives for every campaign.
+
+    The whole series rolls back one hour (the oldest hour drops off) and a new
+    row lands at the last full hour. `n_bad` campaigns (default: 1 or 2, at
+    random) underperform for the last two hours: clicks normal, conversions cut
+    80-90%, so CPA lands well over any $40-style target. Paused campaigns spend
+    nothing. Campaigns acted on in the last 30 minutes are not degraded again.
+    """
+    cfg = load_config()
+    rnd = random.Random()
+    reanchor()
+    n = cfg["noise_pct"]
+    rows = wh.select("SELECT * FROM campaign_hourly ORDER BY hour_ts")
+    if not rows:
+        return {"new_rows": 0}
+    oldest = rows[0]["hour_ts"]
+    kept = []
+    for r in rows:
+        if r["hour_ts"] == oldest:
+            continue
+        r["hour_ts"] = r["hour_ts"] - timedelta(hours=1)
+        r["row_id"] = f"{r['campaign_id']}|{r['hour_ts'].isoformat()}"
+        kept.append(r)
+    new_hour = _current_hour() - timedelta(hours=1)
+    status = {c["campaign_id"]: c["status"] for c in wh.select("SELECT campaign_id, status FROM campaigns")}
+    recent = {r["campaign_id"] for r in wh.select(
+        """SELECT DISTINCT campaign_id FROM actions_log
+           WHERE campaign_id IS NOT NULL AND status <> 'dry_run'
+             AND ts > now()::TIMESTAMP - INTERVAL '30 minutes'
+             AND ts > coalesce((SELECT max(ts) FROM actions_log WHERE action_type = 'reset'),
+                               TIMESTAMP '1970-01-01')""")}
+    active = [c for c in cfg["campaigns"] if status.get(c["campaign_id"]) == "active"]
+    candidates = [c["campaign_id"] for c in active if c["campaign_id"] not in recent] or \
+                 [c["campaign_id"] for c in active]
+    if n_bad is None:
+        n_bad = rnd.choice([1, 1, 2])
+    bad = rnd.sample(candidates, min(n_bad, len(candidates))) if candidates else []
+    new = []
+    for c in cfg["campaigns"]:
+        cid, b = c["campaign_id"], c["baseline"]
+        u = lambda: rnd.uniform(1 - n, 1 + n)  # noqa: E731
+        if status.get(cid) != "active":
+            clicks, spend, conv = 0, 0.0, 0
+        else:
+            clicks = round(b["clicks_per_hour"] * u())
+            spend = round(clicks * b["cpc"] * u(), 2)
+            conv = round(clicks * b["cvr"] * u())
+        new.append({"row_id": f"{cid}|{new_hour.isoformat()}", "campaign_id": cid, "hour_ts": new_hour,
+                    "spend": spend, "impressions": round(clicks / 0.02), "clicks": clicks,
+                    "conversions": conv, "revenue": round(conv * AOV, 2)})
+    window_start = new_hour - timedelta(hours=1)
+    for r in kept + new:
+        if r["campaign_id"] in bad and r["hour_ts"] >= window_start:
+            r["conversions"] = round(r["conversions"] * rnd.uniform(0.10, 0.20))
+            r["revenue"] = round(r["conversions"] * AOV, 2)
+    wh._replace_rows("campaign_hourly", kept + new)
+    over = [r["campaign_id"] for r in wh.select(CPA_2H_SQL)
+            if r["status"] == "active" and (r["cpa"] is None or r["cpa"] > 40)]
+    wh.log_action(agent="system", action_type="ingest", status="done",
+                  reason=f"{len(new)} new rows at {new_hour:%H:00} UTC; underperforming: {', '.join(bad) or 'none'}")
+    return {"new_rows": len(new), "hour": f"{new_hour:%H:00} UTC", "degraded": bad, "over_40": over}
+
+
 CPA_2H_SQL = """
 SELECT c.campaign_id, c.name, c.status,
        ROUND(SUM(h.spend), 2) AS spend, SUM(h.clicks) AS clicks, SUM(h.conversions) AS conversions,
