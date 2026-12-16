@@ -70,7 +70,8 @@ async def do_ingest(n_bad: int | None = None, reason: str = "ingest") -> dict:
     await refresh_panel()
     n_orders = len(STATE["panel"]["orders"])
     bus.emit("system", "data changed",
-             f"{info['new_rows']} new rows ({info.get('hour')}); {len(info.get('over_40', []))} campaign(s) now over $40 CPA"
+             f"a new hourly reading arrived for {info['new_rows']} campaigns; "
+             f"{len(info.get('over_40', []))} active campaign(s) now over $40 CPA"
              + (f" ({', '.join(info['over_40'])})" if info.get("over_40") else ""),
              orders=n_orders, over=info.get("over_40", []), source=reason)
     out = await run_tick(reason)

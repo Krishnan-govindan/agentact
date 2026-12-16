@@ -308,12 +308,22 @@ $("outage").onclick = () => api("/inject", {scenario: "tracking_outage"}).then(r
 $("reset").onclick = () => api("/reset", {}).then(refresh);
 $("tick").onclick = () => api("/tick", {}).then(refresh);
 $("memSwitch").onclick = () => api("/mode", {memory: !memoryOn}).then(refresh);
-let liveOn = false;
+let liveOn = false, lastOrders = [];
 $("liveSwitch").onclick = () => api("/mode", {live_feed: !liveOn}).then(refresh);
 $("ingest").onclick = () => { toast("system", "Ingesting a new hour of data…"); api("/ingest", {}).then(refresh).catch(e => toast("guard", "Ingest failed", e.message)); };
 const SAMPLE_ORDER = "If any campaign's CPA goes above $40 over the last two hours, pause it and message me on Slack.";
-$("sampleOrder").onclick = () => { $("sayText").value = SAMPLE_ORDER; say(); };
-async function approve(id, decision) { await api("/approve", {action_id: id, decision}); refresh(); }
+$("sampleOrder").onclick = () => {
+  const existing = (lastOrders || []).find(o => o.metric === "cpa");
+  if (existing) { toast("intake", `${existing.id} is already in memory`, "Click ⚡ Ingest live data to see the agents act on it"); return; }
+  $("sayText").value = SAMPLE_ORDER; say();
+};
+async function approve(id, decision) {
+  try {
+    const r = await api("/approve", {action_id: id, decision});
+    toast(decision === "yes" ? "actor" : "guard", decision === "yes" ? "Approved" : "Rejected", r.say);
+  } catch (e) { toast("guard", "Approval failed", e.message); }
+  refresh();
+}
 
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
@@ -337,6 +347,7 @@ async function refresh() {
   $("tickStatus").textContent = s.tick_running ? "agents working…" : (s.last_tick ? "last tick " + s.last_tick.at.slice(11, 19) + " UTC" : "");
 
   const orders = s.panel.orders || [];
+  lastOrders = orders;
   const cpaOrder = orders.find(o => o.metric === "cpa");
   threshold = cpaOrder ? cpaOrder.threshold : null;
   $("camps").innerHTML = s.campaigns.map(c => {
@@ -359,7 +370,7 @@ async function refresh() {
   const recs = s.panel.records || [];
   $("recalledAt").textContent = s.panel.recalled_at ? "recalled " + s.panel.recalled_at.slice(11, 19) + " UTC" : "";
   $("memory").innerHTML = recs.length ? recs.map(r => `<div class="rec">${esc(r).replace(/^(STANDING ORDER|LESSON|CONSTRAINT) ([A-Z]+-\d+)/, "<b>$1 $2</b>")}</div>`).join("")
-    : `<div class="empty">No orders or lessons in memory yet. Say one.</div>`;
+    : `<div class="empty">No orders or lessons in memory yet. Say one, or click <b>+ Add sample order</b>, then <b>⚡ Ingest live data</b>.</div>`;
 
   $("actions").innerHTML = s.recent.map(a => `<tr><td class="status">${esc(String(a.ts).slice(11, 19))}</td>
     <td>${esc(a.action_type)}</td><td>${esc(a.campaign_id || "")}</td><td>${esc(a.status)}</td>
