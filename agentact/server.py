@@ -64,7 +64,7 @@ async def watch_loop() -> None:
             await run_tick("watcher loop")
 
 
-async def do_ingest(n_bad: int | None = None, reason: str = "ingest") -> dict:
+async def do_ingest(n_bad: int | None = None, reason: str = "ingest", tick_now: bool = True) -> dict:
     """New synthetic data arrives, the UI is told, and the team checks it right away."""
     info = simulate.ingest(n_bad)
     await refresh_panel()
@@ -74,6 +74,9 @@ async def do_ingest(n_bad: int | None = None, reason: str = "ingest") -> dict:
              f"{len(info.get('over_40', []))} active campaign(s) now over $40 CPA"
              + (f" ({', '.join(info['over_40'])})" if info.get("over_40") else ""),
              orders=n_orders, over=info.get("over_40", []), source=reason)
+    if not tick_now:  # asked by voice or text: reply first, the team acts right after
+        asyncio.get_running_loop().create_task(run_tick(reason))
+        return info
     out = await run_tick(reason)
     return {**info, "tick": out}
 
@@ -155,6 +158,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AgentAct", lifespan=lifespan)
+
+
+async def _ingest_for_intake() -> dict:
+    return await do_ingest(None, reason="ingest (asked)", tick_now=False)
+
+
+intake.INGEST_HOOK = _ingest_for_intake
 
 
 class SayIn(BaseModel):

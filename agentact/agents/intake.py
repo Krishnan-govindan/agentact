@@ -17,7 +17,7 @@ MAX_TEXT = 2000
 SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
- "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "other",
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "other",
  "order": {{"metric": "cpa|cvr|ctr|spend|conversions|clicks", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
             "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "actions": [..], "replaces_id": null}} | null,
  "constraint": {{"applies_to": {{"campaign_id": null, "objective": null, "channel": null}},
@@ -33,6 +33,8 @@ Rules:
 - lesson: a correction or explanation of what a situation means and what to do instead
   ("No. When every campaign drops to zero at once, that's broken tracking; don't pause, open a ticket and call me").
 - question: anything asking for information. approval: yes/no on a pending action.
+- simulate_data: the owner asks for new (fake, sample, random, live, raw) data to arrive: "ingest some data",
+  "add fake data", "simulate new data", "make some campaigns underperform", "push data that meets the threshold".
 - actions vocabulary (use only these): {", ".join(od.ACTIONS)}.
   "message me on Slack" -> slack_alert; "email me" -> email_alert; "open a ticket" -> ticket_email; "call me" -> phone_call.
 - lesson.pattern: known patterns {json.dumps(od.PATTERNS)}. If the owner describes the same situation, even
@@ -113,6 +115,8 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
     readback = out.get("readback") or ""
     bus.emit("intake", "classified", f"{intent}: {readback}")
 
+    if intent == "simulate_data":
+        return await _simulate_data(parsed)
     if intent == "question":
         return await answer(text, session_id)
     if intent == "approval":
@@ -185,6 +189,44 @@ def _all_ids(items: list[memory.Item], prefix: str) -> list[str]:
     for i in items:
         ids += re.findall(rf"\b({prefix}-\d+)\b", i.text)
     return ids
+
+
+# Set by the server so a spoken/typed request runs exactly what POST /ingest runs
+# (ingest, "data changed" event, tick). Without a server (CLI) the fallback below is used.
+INGEST_HOOK = None
+
+
+async def _simulate_data(parsed: dict) -> dict:
+    from .. import simulate
+
+    if INGEST_HOOK is not None:
+        info = await INGEST_HOOK()
+    else:
+        from .. import team
+
+        info = simulate.ingest()
+        bus.emit("system", "data changed", f"a new hourly reading arrived for {info['new_rows']} campaigns",
+                 orders=len(parsed["orders"]), over=info.get("over_40", []), source="intake")
+        await team.tick()
+    rows = {r["campaign_id"]: r for r in simulate.cpa_last_2h()}
+    over = info.get("over_40", [])
+    parts = []
+    for cid in over:
+        r = rows.get(cid, {})
+        cpa = r.get("cpa")
+        parts.append(f"{r.get('name', cid)} (CPA {'no conversions' if cpa is None else f'${cpa:.2f}'})")
+    if parts:
+        reply = (f"Ingested a new hour of synthetic data: {', '.join(parts)} "
+                 f"{'is' if len(parts) == 1 else 'are'} over $40.")
+    else:
+        reply = "Ingested a new hour of synthetic data; every active campaign is within $40 CPA."
+    if parsed["orders"]:
+        reply += " Checking your standing orders now."
+    else:
+        reply += (" No standing orders yet: say one, e.g. 'If CPA goes above $40 over two hours, "
+                  "pause it and alert me.'")
+    bus.emit("intake", "answered", reply)
+    return {"intent": "simulate_data", "reply": reply}
 
 
 async def answer(question: str, session_id: str = "cli") -> dict:
