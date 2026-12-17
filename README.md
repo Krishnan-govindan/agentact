@@ -71,6 +71,10 @@ connections:
   proposes which columns mean spend, impressions, clicks, conversions, revenue,
   time, campaign, channel and objective. The mapping is saved in Cognee; fix
   any of it by voice.
+- **Any business data:** a mapping can name its own measures, breakdowns and
+  entity instead (trips, fares and tips by neighborhood; sales and prices by
+  town). Each measure gets a total and an average metric, you define more by
+  voice, and the ad metrics appear only where ad measures are mapped.
 - **Dialects:** orders and charts are written once and compiled with `sqlglot`
   for each database, with the time functions fixed where sqlglot gets them wrong.
   CI checks that Postgres, MySQL, MariaDB, ClickHouse, DuckDB and SQLite give the
@@ -99,6 +103,11 @@ confirm the proposed mapping, then try:
 - *"if any campaign's CPA goes above 40 over 24 hours, alert me"*
 - *"ingest some data"*: the next replayed hour arrives and the agents check it
 
+**Not ads?** `nyc_taxi` (3M New York taxi trips) and `uk_house_prices` (31M UK property
+sales) need no Docker and no sign-up: say *"use nyc_taxi"*, then *"show average fare
+and trips by neighborhood for the last day"* or *"alert me if any neighborhood's average
+fare goes above $40 over 24 hours"*.
+
 The header reads **REPLAYED real data** with the hour it is on. The replay
 starts 14 days in, moves one hour per watcher tick and starts over at the end;
 nothing in the database changes. Your own databases never replay unless you
@@ -115,7 +124,7 @@ one end to end and says how to fix it.
 | Database | Connections | MCP server |
 |----------|-------------|------------|
 | Postgres, MySQL, MariaDB, SQL Server, SQLite | `postgres`, `mysql`, `mariadb`, `sqlserver`, `sqlite` | Bytebase DBHub |
-| ClickHouse | `clickhouse`, `clickhouse_playground` (public, no sign-up) | ClickHouse's `mcp-clickhouse` |
+| ClickHouse | `clickhouse`; public, no sign-up: `nyc_taxi`, `uk_house_prices`, `clickhouse_playground` | ClickHouse's `mcp-clickhouse` |
 | DuckDB, MotherDuck | `duckdb`, `motherduck` | MotherDuck's server |
 | BigQuery, Snowflake, Spanner | `bigquery`, `snowflake`, `spanner` | Google's MCP Toolbox |
 | Supabase, Neon | `supabase`, `neon` | their hosted MCP servers |
@@ -126,14 +135,15 @@ account to test; SQL Server needs you to accept Microsoft's license first
 (`MSSQL_ACCEPT_EULA=Y`, then `--profile sqlserver`). Google's Toolbox has no
 Linux ARM build, so on Apple Silicon run AgentAct outside Docker for BigQuery,
 Snowflake and Spanner. Also public: Google's GA4 sample on BigQuery (revenue by
-channel, no ad spend) and the ClickHouse playground (taxi trips, house prices:
-not ad data yet).
+channel, no ad spend).
 
 ## Talk to it
 
 | You say | What happens |
 |---------|--------------|
 | "use ads_mcp" | switches the source, reads the schema, proposes and saves a mapping |
+| "use nyc_taxi", then "show average fare and trips by neighborhood for the last day" | any business data: its own measures (fare, trips) and breakdowns (neighborhood, payment type) |
+| "breakdown vendor is the vendor_id column" / "measure riders is passenger_count" | adds to the mapping of data that isn't ads |
 | "conversions are the purchases column" | corrects the mapping (a new version in Cognee) |
 | "define ROAS as revenue divided by spend" | adds or changes a metric, in business terms |
 | "If any campaign's CPA goes above $40 over the last two hours, pause it and email me" | standing order SO-n |

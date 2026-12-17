@@ -8,7 +8,8 @@ cursor. Chart times move forward so the cursor's hour reads as the last full hou
 
 The cursor moves one hour forward on each watcher-loop tick and on each "ingest some data";
 "Tick now" re-checks the current hour without moving it. It starts `replay_history_days` into
-the data (so charts have history from the first minute) and, at the end of the data, starts
+the data (so charts have history from the first minute), or `replay_runway_days` before its end
+when that is later (years of data start near their end), and at the end of the data starts
 over from there. It is kept in data/replay/<connection>.json, so a server restart carries on.
 
 Which connections replay (`replay:` in config/connections.yaml):
@@ -49,6 +50,15 @@ def mode(name: str) -> str:
     v = str(raw).strip().lower()
     v = {"true": "on", "yes": "on", "false": "off", "no": "off"}.get(v, v)
     return v if v in ("on", "off", "auto") else "auto"
+
+
+def every_seconds(name: str) -> float:
+    """`replay_every_seconds` on a connection: the watcher loop moves its replay at most this often
+    (a server with a query quota). Asked-for steps (ingest, the button) always move it."""
+    try:
+        return float(_interpolate((load_connections().get(name) or {}).get("replay_every_seconds", 0)) or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _hour(v) -> Optional[datetime]:
@@ -128,10 +138,13 @@ def _save(name: str, state: dict) -> None:
 
 
 def _start(first: datetime, last: datetime) -> datetime:
-    """Where a replay begins: `replay_history_days` in, or halfway through shorter data."""
+    """Where a replay begins: `replay_history_days` in (halfway through shorter data), or
+    `replay_runway_days` before the end when that is later."""
     span = int((last - first) / HOUR)
-    history = max(0, int(get_settings().replay_history_days)) * 24
-    return first + HOUR * min(history, span // 2)
+    settings = get_settings()
+    history = max(0, int(settings.replay_history_days)) * 24
+    runway = max(1, int(getattr(settings, "replay_runway_days", 30))) * 24
+    return max(first + HOUR * min(history, span // 2), last - HOUR * runway)
 
 
 async def status(name: str, mp: Optional[sem.Mapping], src) -> Optional[dict]:
@@ -167,12 +180,23 @@ async def clock(name: str, mp: Optional[sem.Mapping], src) -> sem.Clock:
     return clock_of(await status(name, mp, src))
 
 
-async def advance(name: str, mp: Optional[sem.Mapping], src, hours: int = 1) -> Optional[dict]:
-    """The next hour arrives. At the end of the data the replay starts over. None when live."""
+async def advance(name: str, mp: Optional[sem.Mapping], src, hours: int = 1,
+                  force: bool = True) -> Optional[dict]:
+    """The next hour arrives. At the end of the data the replay starts over. None when live.
+    force=False (the watcher loop) waits for the connection's replay_every_seconds: the answer
+    then says moved=False."""
     async with _MOVE:
         st = await status(name, mp, src)
         if not st:
             return None
+        every, last = every_seconds(name), _load(name).get("updated")
+        if not force and every and last:
+            try:
+                waited = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds()
+            except ValueError:
+                waited = every
+            if waited < every:
+                return {**st, "looped": False, "moved": False}
         cursor = st["cursor"] + HOUR * max(1, int(hours))
         looped = cursor > st["last"]
         if looped:
@@ -181,7 +205,7 @@ async def advance(name: str, mp: Optional[sem.Mapping], src, hours: int = 1) -> 
         saved.update(table=mp.table, cursor=cursor.isoformat(), loops=st["loops"] + int(looped),
                      updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         _save(name, saved)
-        return {**await status(name, mp, src), "looped": looped}
+        return {**await status(name, mp, src), "looped": looped, "moved": True}
 
 
 def restart(name: str) -> bool:

@@ -86,7 +86,14 @@ async def _watch_source(res: WatchResult, semp: dict) -> WatchResult:
     for order in res.orders.values():
         metric = semp["metrics"].get(order.metric)
         if not metric:
-            bus.emit("watcher", "skip order", f"{order.id}: metric '{order.metric}' is not defined; say 'define {order.metric} as ...'")
+            other = (semp.get("metrics_all") or {}).get(order.metric)
+            if other is not None:  # defined, but on measures this data doesn't have (CPA on taxi trips)
+                need = ", ".join(sorted(sem.measures_in(other.expr) - set(sem.measure_cols(mp))))
+                bus.emit("watcher", "skip order", f"{order.id} watches {order.metric}, which needs {need}; "
+                         f"{res.source_name} doesn't have that, so it is not checked here")
+            else:
+                bus.emit("watcher", "skip order",
+                         f"{order.id}: metric '{order.metric}' is not defined; say 'define {order.metric} as ...'")
             continue
         try:
             sql = sem.compile_order(order, metric, mp, src.dialect, res.clock)

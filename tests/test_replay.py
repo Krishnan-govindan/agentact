@@ -189,7 +189,7 @@ def cursor_env(monkeypatch, tmp_path):
     conns = {"t": {"type": "mcp"}}
     monkeypatch.setattr(replay, "load_connections", lambda: conns)
     monkeypatch.setattr(replay, "STATE_DIR", tmp_path)
-    monkeypatch.setattr(replay, "get_settings", lambda: SimpleNamespace(replay_history_days=7))
+    monkeypatch.setattr(replay, "get_settings", lambda: SimpleNamespace(replay_history_days=7, replay_runway_days=30))
     replay._RANGES.clear()
     yield conns
     replay._RANGES.clear()
@@ -322,3 +322,47 @@ def test_the_watcher_loop_step_is_quiet_and_live_data_does_not_move(replay_serve
     use["name"] = "demo"
     assert asyncio.run(server.replay_step("watcher loop")) == ("demo", None)
     assert c.post("/replay", json={"action": "next"}).status_code == 400
+
+
+def test_a_long_history_starts_near_its_end(monkeypatch):
+    monkeypatch.setattr(replay, "get_settings", lambda: SimpleNamespace(replay_history_days=14, replay_runway_days=30))
+    first, last = dt.datetime(1995, 1, 1), dt.datetime(2026, 10, 30)
+    assert replay._start(first, last) == last - 30 * 24 * HOUR
+    first = last - 92 * 24 * HOUR  # 3 months: 30 days of runway, two months of history
+    assert replay._start(first, last) == last - 30 * 24 * HOUR
+    first = last - 31 * 24 * HOUR  # Criteo's month: 14 days in
+    assert replay._start(first, last) == first + 14 * 24 * HOUR
+
+
+def test_a_slow_connection_moves_only_when_asked_or_due(dbs, cursor_env):
+    """replay_every_seconds (a server with a query quota): the watcher loop waits, asking doesn't."""
+    cursor_env["t"]["replay_every_seconds"] = 3600
+    src = _Src(dbs["duckdb"])
+    first = asyncio.run(replay.advance("t", MP, src))  # asked: moves
+    assert first["moved"]
+    again = asyncio.run(replay.advance("t", MP, src, force=False))  # the loop, too soon
+    assert not again["moved"] and again["cursor"] == first["cursor"]
+    assert asyncio.run(replay.advance("t", MP, src))["cursor"] == first["cursor"] + HOUR
+    cursor_env["t"]["replay_every_seconds"] = 0
+    assert asyncio.run(replay.advance("t", MP, src, force=False))["moved"]
+
+
+def test_a_quota_server_answers_the_same_query_from_memory(monkeypatch):
+    from agentact.sources import mcp_source
+
+    calls = []
+
+    async def call(self, tool, args):
+        calls.append(args)
+        return [{"n": len(calls)}]
+
+    monkeypatch.setattr(mcp_source.MCPSource, "_call", call)
+    mcp_source._CACHE.clear()
+    src = mcp_source.MCPSource("q", {"dialect": "duckdb", "tools": {"query": "run"}, "cache_seconds": 60})
+    assert asyncio.run(src.query("SELECT 1 AS n")) == [{"n": 1}]
+    assert asyncio.run(src.query("SELECT 1 AS n")) == [{"n": 1}] and len(calls) == 1
+    assert asyncio.run(src.query("SELECT 2 AS n")) == [{"n": 2}]
+    plain = mcp_source.MCPSource("p", {"dialect": "duckdb", "tools": {"query": "run"}})
+    asyncio.run(plain.query("SELECT 1 AS n")), asyncio.run(plain.query("SELECT 1 AS n"))
+    assert len(calls) == 4
+    mcp_source._CACHE.clear()

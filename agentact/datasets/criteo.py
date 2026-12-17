@@ -25,6 +25,8 @@ Hugging Face at load time and never committed here.
 """
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 
 import duckdb
@@ -131,6 +133,12 @@ def facts(con: duckdb.DuckDBPyConnection, rollup_file: Path, end_hour) -> None:
                     "use windows of 24 hours or more, or watch the busiest campaigns"),
         "time": f"re-based by AgentAct: the 30 days end at {end} UTC (the hour before loading)",
         "rows": str(n), "start": str(start), "end": str(end),
+        # how AgentAct reads these tables ("use postgres" needs no LLM); table names get this database's schema
+        "mapping": json.dumps({
+            "table": "ad_hourly", "time": "event_hour", "entity": "campaign_ref", "entity_noun": "campaign",
+            "entity_table": "campaigns", "entity_key": "campaign_ref", "name_col": "campaign_name",
+            "status_col": "status", "active_value": "active", "channel_col": "channel", "objective_col": "objective",
+            "measures": {m: m for m in ("spend", "impressions", "clicks", "conversions", "revenue")}}),
     }
     con.execute("CREATE OR REPLACE TABLE dataset_info (key VARCHAR, value VARCHAR)")
     con.executemany("INSERT INTO dataset_info VALUES (?, ?)", list(info.items()))

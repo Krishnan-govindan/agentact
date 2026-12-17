@@ -14,7 +14,8 @@ from ..llm import LLMError, chat_json
 
 MAX_TEXT = 2000
 
-SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
+SYSTEM = f"""You are Intake for AgentAct, a team of agents that watches its owner's data (ad spend, or any other
+business data: sales, trips, prices) and acts for them.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
  "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "refine_view" | "retire" | "other",
@@ -26,8 +27,8 @@ Classify the owner's message and parse it. Reply with JSON only:
  "view_id": "V-n" | null,
  "connection": "name" | null,
  "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false, "synonyms": []}} | null,
- "mapping": {{"role": "spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name", "column": "col"}} | null,
- "order": {{"metric": "cpa|cvr|ctr|spend|conversions|clicks", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
+ "mapping": {{"role": "spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name|measure:<name>|dimension:<name>", "column": "col"}} | null,
+ "order": {{"metric": "a metric id: cpa|cvr|ctr|spend|conversions|clicks or one listed under Data in use", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
             "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "threshold_unit": "percent|currency|number",
             "actions": [..], "replaces_id": null}} | null,
  "constraint": {{"applies_to": {{"campaign_id": null, "objective": null, "channel": null}},
@@ -37,6 +38,8 @@ Classify the owner's message and parse it. Reply with JSON only:
  "readback": "one or two plain sentences reading back exactly what you understood"
 }}
 Rules:
+- When "Data in use" is given below, use its measures, breakdowns and metric ids. The ad terms in these rules
+  (CPA, channel, objective, spend...) apply only to ad data.
 - new_order: a standing rule to watch a metric and act ("if CPA goes above $40 over two hours, pause it").
   To change an existing order, set replaces_id to its id.
 - constraint: a limit on what the agents may do ("never touch brand without asking me").
@@ -48,18 +51,22 @@ Rules:
 - use_connection: switch data source, e.g. "use the ads database", "connect to ads_mcp", "go back to the demo".
   connection must be one of the available connections listed below.
 - define_metric: define or change a metric, e.g. "define CPM as spend per thousand impressions",
-  "ROAS is revenue divided by spend". expr may use ONLY spend, impressions, clicks, conversions, revenue,
-  numbers, + - * / and SUM, NULLIF (always NULLIF the denominator). id is short lowercase (cpm, roas, cpa).
+  "ROAS is revenue divided by spend". expr may use ONLY the measures listed under Data in use (ad data: spend,
+  impressions, clicks, conversions, revenue), numbers, + - * / and SUM, AVG, MIN, MAX, NULLIF (always NULLIF
+  a denominator). id is short lowercase (cpm, roas, cpa, avg_fare).
   undefined_breaches true only for cost-per metrics where zero conversions with spend should count as bad.
   synonyms: other words the owner used for this metric (e.g. ["blended CAC"]), else [].
 - define_view: the owner asks to see, show, chart, plot or compare data, e.g. "show CPM by channel for the last
   24 hours", "show spend and conversions by channel, last 30 days, flag anything under 2%".
   view.metrics: one entry per metric mentioned (at most 4), copying the owner's words for it (e.g. "spend",
   "conversion rate", "qualified leads") or a known id (cpa, cpm, cpc, ctr, cvr, roas, spend, conversions, revenue,
-  clicks, impressions). Never replace an unknown metric with a different one: copy the words as said.
-  view.by: the breakdown as said (channel, platform, campaign, objective, hour, day, week) or "total" for one number.
+  clicks, impressions, or one listed under Data in use). Never replace an unknown metric with a different one:
+  copy the words as said.
+  view.by: the breakdown as said (channel, platform, campaign, objective, hour, day, week, or a breakdown listed
+  under Data in use) or "total" for one number.
   view.window_hours: the period in hours (last 30 days = 720, last week = 168, today = 24); default 24.
-  view.filters: only when the owner limits the chart ("only Meta" -> channel "meta").
+  view.filters: only when the owner limits the chart ("only Meta" -> channel "meta"; on other data use the
+  breakdown's name as the key, e.g. "only Manhattan" -> {{"borough": "Manhattan"}}).
   view.flag: when the owner asks to flag/highlight/mark values ("flag anything under 2%"). flag.metric: the metric
   the owner named for the threshold, or null if they did not name one (do not guess it).
   view.compare: "previous_period" when they ask to compare with last week/month/the period before.
@@ -70,7 +77,9 @@ Rules:
   ("add CTR to it", "drop spend") use view.add_metrics / view.remove_metrics; view.metrics replaces them all.
 - Thresholds (orders and flags): threshold is the number exactly as said ("2%" -> 2, "$40" -> 40) and
   threshold_unit says how it was said: percent, currency or number. Code converts it.
-- map_column: the owner says which column holds something, e.g. "conversions are the purchases column".
+- map_column: the owner says which column holds something, e.g. "conversions are the purchases column". A new
+  name is "measure:<name>" (something to add up: "count tips from the tip_amount column") or "dimension:<name>"
+  (something to group by: "break it down by the vendor column"); "*" as the column counts rows.
 - simulate_data: the owner asks for new (fake, sample, random, live, raw) data to arrive: "ingest some data",
   "add fake data", "simulate new data", "make some campaigns underperform", "push data that meets the threshold".
 - actions vocabulary (use only these): {", ".join(od.ACTIONS)}.
@@ -82,6 +91,17 @@ Rules:
 - objective values: brand, prospecting, retargeting, awareness. channel values: meta, google, youtube.
 - "sales" or "purchases" means the conversions metric; "sales value" means revenue. "drop below" means op "<".
 - Never invent numbers the owner did not say. Fill only the object that matches the intent; others null."""
+
+
+async def _vocabulary() -> str:
+    """What the data in use offers (measures, breakdowns, metrics), for the prompt."""
+    from .. import connect, semantic as sem
+
+    try:
+        name, parsed = await connect.current()
+        return sem.vocabulary(parsed["mappings"].get(name), parsed["metrics"])
+    except Exception:
+        return ""
 
 
 def _now() -> str:
@@ -142,7 +162,8 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
     from .. import sources as _sources
 
     conn_names = ", ".join(c["name"] for c in _sources.describe_connections())
-    ctx = f"Available connections: {conn_names}\nExisting records from memory:\n" + (
+    vocab = await _vocabulary()
+    ctx = f"Available connections: {conn_names}\n{vocab}\nExisting records from memory:\n" + (
         "\n".join(f"- {r.id}: {r.model_dump_json(exclude_none=True)}" for r in existing.values()) or "- none"
     )
     if pending:

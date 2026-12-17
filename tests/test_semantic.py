@@ -22,7 +22,9 @@ def test_newest_version_wins():
     assert sem.parse(recs)["metrics"]["cpm"].label == "new"
 
 
-@pytest.mark.parametrize("bad", ["SUM(cost_usd)", "SUM(spend); DROP TABLE t", "pg_sleep(10)", "SUM(spend) -- x"])
+@pytest.mark.parametrize("bad", ["SUM(spend); DROP TABLE t", "pg_sleep(10)", "SUM(spend) -- x", "SUM(spend) /* x */",
+                                 "SUM(f.cost_usd)", "SUM('1')", "SUM(spend", "SUM(Spend)", "COUNT(spend) + sum2(x)",
+                                 "SUM(spend) / NULLIF(SUM(conversions), 0) OR 1"])
 def test_unsafe_metric_refused(bad):
     with pytest.raises(Exception):
         sem.Metric(id="bad", expr=bad)

@@ -163,6 +163,10 @@ def _rewrite(tree: exp.Expression, dialect: str) -> exp.Expression:
     for node in tree.find_all(exp.Cast):
         if node.to.this == exp.DataType.Type.DECIMAL and not node.to.expressions:
             node.set("to", exp.DataType.build("DOUBLE"))
+        # A DATE time column is cast to a timestamp. In BigQuery (and Spanner) that has to be a
+        # TIMESTAMP (UTC), not a DATETIME: a DATETIME can't be compared with '...+00:00'.
+        elif dialect == "bigquery" and node.to.this == exp.DataType.Type.TIMESTAMP:
+            node.set("to", exp.DataType.build("TIMESTAMPTZ"))
     if now:
         for node in list(tree.find_all(exp.CurrentTimestamp)):
             node.replace(now())

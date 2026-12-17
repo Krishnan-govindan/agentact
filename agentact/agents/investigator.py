@@ -72,15 +72,26 @@ async def investigate(breaches: list[Breach], use_memory: bool = True,
                       lessons: dict | None = None, source=None, mapping=None, clock=None) -> Diagnosis:
     d = Diagnosis(breaches=breaches)
     window = max(b.order.window_hours for b in breaches)
-    facts = await _source_facts(source, mapping, window, clock) if source is not None else _facts(window)
-    d.facts = facts
-    active = facts["active"]
+    from .. import semantic as sem
+
     breaching = sorted({b.campaign_id for b in breaches})
-    zero = [r for r in active if (r["conv"] or 0) == 0 and (r["spend"] or 0) > 0]
-    d.evidence.append(f"{len(breaching)}/{len(active)} active campaigns breach "
-                      f"({', '.join(breaching)}); {len(zero)}/{len(active)} have 0 conversions in {window}h")
-    bus.emit("investigator", "diagnostic SQL", d.evidence[-1],
-             sql="active campaigns: window clicks/conversions vs prior-24h clicks baseline")
+    if source is not None and mapping is not None and not sem.is_ads(mapping):
+        # not ad data: the ad checks (all conversions gone = tracking, one campaign's CPA spike) don't apply
+        facts = {"window_hours": window, "active": []}
+        d.facts = facts
+        active, zero = [], []
+        d.evidence.append(f"{len(breaching)} {mapping.entity_noun}(s) trip ({', '.join(breaching[:20])}); "
+                          "this isn't ad data, so the ad checks (tracking outage, single-campaign spike) don't apply")
+        bus.emit("investigator", "evidence", d.evidence[-1])
+    else:
+        facts = await _source_facts(source, mapping, window, clock) if source is not None else _facts(window)
+        d.facts = facts
+        active = facts["active"]
+        zero = [r for r in active if (r["conv"] or 0) == 0 and (r["spend"] or 0) > 0]
+        d.evidence.append(f"{len(breaching)}/{len(active)} active campaigns breach "
+                          f"({', '.join(breaching)}); {len(zero)}/{len(active)} have 0 conversions in {window}h")
+        bus.emit("investigator", "diagnostic SQL", d.evidence[-1],
+                 sql="active campaigns: window clicks/conversions vs prior-24h clicks baseline")
 
     lesson_texts: list[str] = []
     incident_texts: list[str] = []

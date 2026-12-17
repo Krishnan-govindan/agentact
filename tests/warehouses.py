@@ -22,12 +22,13 @@ import duckdb
 
 # column kinds -> each database's type
 TYPES = {
-    "duckdb": {"ts": "TIMESTAMP", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
-    "duckdb_tz": {"ts": "TIMESTAMPTZ", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
-    "sqlite": {"ts": "TEXT", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
-    "postgres": {"ts": "TIMESTAMPTZ", "text": "TEXT", "money": "NUMERIC(12,2)", "int": "INTEGER"},
-    "mysql": {"ts": "DATETIME", "text": "VARCHAR(255)", "money": "DECIMAL(12,2)", "int": "INT"},
-    "clickhouse": {"ts": "DateTime('UTC')", "text": "String", "money": "Decimal(12,2)", "int": "Int64"},
+    "duckdb": {"ts": "TIMESTAMP", "date": "DATE", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
+    "duckdb_tz": {"ts": "TIMESTAMPTZ", "date": "DATE", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
+    "sqlite": {"ts": "TEXT", "date": "TEXT", "text": "TEXT", "money": "DECIMAL(12,2)", "int": "INTEGER"},
+    "postgres": {"ts": "TIMESTAMPTZ", "date": "DATE", "text": "TEXT", "money": "NUMERIC(12,2)", "int": "INTEGER"},
+    "mysql": {"ts": "DATETIME", "date": "DATE", "text": "VARCHAR(255)", "money": "DECIMAL(12,2)", "int": "INT"},
+    "clickhouse": {"ts": "DateTime('UTC')", "date": "Date", "text": "String", "money": "Decimal(12,2)",
+                   "int": "Int64"},
 }
 ENV = {"postgres": "ADS_DB_URL", "mysql": "MYSQL_TEST_URL", "mariadb": "MARIADB_TEST_URL",
        "clickhouse": "CLICKHOUSE_TEST_URL"}
@@ -56,7 +57,7 @@ class DB:
         raise NotImplementedError
 
     def create(self, table: str, cols: list[tuple[str, str]], rows: list[tuple]) -> None:
-        """cols: (name, kind); `ts` values are 'YYYY-MM-DD HH:MM:SS' text in UTC."""
+        """cols: (name, kind); `ts` values are 'YYYY-MM-DD HH:MM:SS' text in UTC, `date` 'YYYY-MM-DD'."""
         t = TYPES[self.types]
         q = self.quote
         self.execute(f"CREATE TABLE {table} ({', '.join(f'{q}{n}{q} {t[k]}' for n, k in cols)})"

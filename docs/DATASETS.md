@@ -5,11 +5,16 @@ and set standing orders on real numbers instead. Connections are in
 [`config/connections.example.yaml`](../config/connections.example.yaml); check any one with
 `python -m agentact.cli doctor <name>`.
 
-| Dataset | What it is | How you reach it | Fits the ad metrics |
+| Dataset | What it is | How you reach it | What you can ask for |
 |---|---|---|---|
-| **Criteo attribution** | 30 days of real display-ad traffic: 16.5M impressions, 675 campaigns | `cli load-public criteo` into your databases (Docker does it for you) | spend, impressions, clicks, conversions, revenue: CPA, CPC, CPM, CTR, CVR, ROAS |
+| **Criteo attribution** | 30 days of real display-ad traffic: 16.5M impressions, 675 campaigns | `cli load-public criteo` into your databases (Docker does it for you) | the ad metrics: CPA, CPC, CPM, CTR, CVR, ROAS, by campaign or day |
+| **NYC taxi trips** | 3 million New York taxi trips, Jul to Sep 2015 | `nyc_taxi` connection, no sign-up | trips, fares, tips, distance, passengers; by neighborhood, payment type, drop-off, hour |
+| **UK house prices** | 31 million property sales in England and Wales, 1995 to 2026 | `uk_house_prices` connection, no sign-up | sales and prices; by town, property type, county, district, new build, tenure |
 | **Google Analytics 4 sample** | Google Merchandise Store web analytics, Nov 2020 to Jan 2021 (obfuscated) | BigQuery public dataset, `bigquery` connection | conversions and revenue by channel; no ad spend |
-| **ClickHouse playground** | NYC taxi trips, UK house prices, Yandex.Metrica web analytics, GitHub events and more | `clickhouse_playground` connection, no sign-up | not ad data: for exploring until metrics can be defined on any table |
+| **ClickHouse playground** | 100+ public datasets: Yandex.Metrica web analytics, GitHub events, Stack Overflow and more | `clickhouse_playground` connection, no sign-up | whatever AgentAct maps (an LLM proposes the mapping from the schema) |
+
+All of them are replayed hour by hour as if live (below). Criteo, the taxi trips and the house
+prices also come with their mapping, so connecting needs no LLM.
 
 ## With Docker
 
@@ -77,7 +82,8 @@ Read the numbers with these in mind:
 ### Replay: old data that behaves live
 
 Criteo's month is history, but standing orders watch "the last two hours". So AgentAct replays
-it: it starts 14 days into the data (`REPLAY_HISTORY_DAYS` in `.env`), treats the newest
+it: it starts 14 days into the data (`REPLAY_HISTORY_DAYS` in `.env`), or 30 days before its end
+for longer data (`REPLAY_RUNWAY_DAYS`), treats the newest
 replayed hour as the last full hour, and brings the next hour on every watcher tick (every
 `WATCH_INTERVAL_SECONDS`, 20 by default) and on every *"ingest some data"* (the **Next replayed
 hour** button). Orders, charts, the campaigns table and the Investigator all see the data up to
@@ -90,8 +96,9 @@ data the replay starts over. The UI labels it **REPLAYED real data** with the ho
   while the server runs). The web endpoint `POST /replay` takes
   `{"action": "next", "hours": 6}` or `{"action": "restart"}`.
 - Which connections replay: `replay: auto` (the default) replays only data that
-  `load-public` loaded (it finds `dataset_info`). Your own live data never replays unless you
-  set `replay: on` on its connection; `replay: off` turns it off.
+  `load-public` loaded (it finds `dataset_info`); `nyc_taxi` and `uk_house_prices` say
+  `replay: on`. Your own live data never replays unless you set `replay: on` on its
+  connection; `replay: off` turns it off.
 - "Tick now" re-checks the current hour without moving the replay.
 
 Then, in AgentAct: say *"use postgres"* (or duckdb, sqlite, ...), confirm the proposed mapping,
@@ -129,8 +136,45 @@ Then set `BIGQUERY_DATASETS=<your-project>.agentact` and map `conversions = purc
 There is no ad spend, so CPA and ROAS charts stay placeholders. (Not yet run end to end
 here: it needs a Google Cloud account.)
 
+## Any business data: the taxi trips and the house prices
+
+AgentAct isn't only for ads. A mapping names the data's own measures (things to add up),
+breakdowns (things to group by) and what its entity is called; every measure gets a total and
+an average metric, and you can define more from them (*"define tip rate as tips divided by
+fare"*). Ad metrics (CPA, ROAS...) only show where spend, clicks and conversions are mapped.
+
+`nyc_taxi` and `uk_house_prices` read ClickHouse's public demo server (nothing to sign up for)
+and carry their mapping in their preset:
+
+| | `nyc_taxi` (`nyc_taxi.trips_small`) | `uk_house_prices` (`uk.uk_price_paid`) |
+|---|---|---|
+| one row is | a trip (`pickup_datetime`) | a sale (`date`, a DATE column) |
+| entity | neighborhood (`pickup_ntaname`) | town |
+| measures | trips (rows), fare, tips, amount (total paid), distance, passengers | sales (rows), price |
+| breakdowns | payment type, drop-off neighborhood | property type, county, district, new build, tenure |
+| replay | the last 30 days of Jul–Sep 2015 | the last 30 days before the newest sale |
+
+Try *"use nyc_taxi"*, then *"show average fare and trips by neighborhood for the last day"*,
+*"show tips by payment type for the last week, compared with the week before"* or *"alert me if
+any neighborhood's average fare goes above $40 over 24 hours"*. On the house prices: *"average
+price by property type for the last 30 days"*, *"sales by day"*.
+
+Read them with care: the taxi times are New York local time, read as UTC; the house prices
+arrive monthly, so the newest weeks are thin; both are big, and the playground answers in about
+a second and a half. The playground also runs each kind of query at most 20 times an hour, so
+these presets keep answers for 10 minutes (`cache_seconds`) and move the replay every 200
+seconds rather than on every tick (`replay_every_seconds`); asking for the next hour still moves
+it at once, but many quick asks can use up the hour's quota (the timeline says so). AgentAct only queries them on ClickHouse's server; it copies neither. Sources:
+NYC Taxi and Limousine Commission trip records (NYC Open Data), and HM Land Registry Price Paid
+Data (Open Government Licence v3.0: contains HM Land Registry data © Crown copyright and database
+right).
+
+Your own data works the same way: say *"use <connection>"* and the LLM proposes a mapping from the
+schema (only columns that exist are kept; a DATE time column is detected), or put a `mapping:`
+in the connection's preset. Correct it by voice: *"fare is the total_amount column"*, *"measure
+riders is passenger_count"*, *"breakdown vendor is the vendor_id column"*.
+
 ## ClickHouse playground
 
-`clickhouse_playground` needs nothing: it reads ClickHouse's public read-only demo server.
-Its datasets are not ad data, so the ad mapping will not fit them; they are for checking the
-connection and, later, for metrics defined on any table.
+`clickhouse_playground` reads the same public server with all its datasets (NYC taxi, UK prices,
+Yandex.Metrica). Saying *"use clickhouse_playground"* asks the LLM to pick a table and map it.

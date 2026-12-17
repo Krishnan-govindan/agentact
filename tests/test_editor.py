@@ -49,7 +49,12 @@ def test_bad_ids_and_columns_refused():
     c = TestClient(app)
     assert c.post("/semantics/metric", json={"id": "Bad Id", "expr": "SUM(spend)"}).status_code == 422
     assert c.post("/semantics/map", json={"role": "spend", "column": "x; drop table y"}).status_code == 422
-    assert c.post("/semantics/map", json={"role": "password", "column": "x"}).status_code == 422
+    assert c.post("/semantics/map", json={"role": "Pass word", "column": "x"}).status_code == 422
+    assert c.post("/semantics/map", json={"role": "measure:fare", "column": "x y"}).status_code == 422
+    n = len(SAVED)  # a new name: is it a measure or a breakdown? Asked, nothing saved
+    assert "measure" in c.post("/semantics/map", json={"role": "password", "column": "spend"}).json()["reply"]
+    assert "no column" in c.post("/semantics/map", json={"role": "spend", "column": "nope"}).json()["reply"]
+    assert len(SAVED) == n
     assert c.post("/semantics/view/remove", json={"id": "../etc"}).status_code == 422
 
 

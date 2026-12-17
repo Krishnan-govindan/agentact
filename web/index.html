@@ -248,9 +248,9 @@
     </section>
 
     <section>
-      <h2>Campaigns <small id="campSub">CPA over the last 2 hours, from SQL</small></h2>
+      <h2><span id="campTitle">Campaigns</span> <small id="campSub">CPA over the last 2 hours, from SQL</small></h2>
       <table>
-        <thead><tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr></thead>
+        <thead id="campHead"><tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr></thead>
         <tbody id="camps"></tbody>
       </table>
       <div class="row" style="margin-top:10px">
@@ -488,6 +488,21 @@ async function refresh() {
   lastOrders = orders;
   const cpaOrder = orders.find(o => o.metric === "cpa");
   threshold = cpaOrder ? cpaOrder.threshold : null;
+  const tb = s.table;  // not ad data: a table of its own entities, measures and one metric
+  if (tb) {
+    const cap = w => w.charAt(0).toUpperCase() + w.slice(1).replace(/_/g, " ");
+    const ord = orders.find(o => o.metric === tb.metric.id);
+    const over = v => ord && v != null && ({">": v > ord.threshold, ">=": v >= ord.threshold, "<": v < ord.threshold, "<=": v <= ord.threshold})[ord.op];
+    $("campTitle").textContent = cap(tb.noun) + "s";
+    $("campHead").innerHTML = `<tr><th>${esc(cap(tb.noun))}</th>` + tb.measures.map(m => `<th class="num">${esc(cap(m))}</th>`).join("")
+      + `<th class="num">${esc(tb.metric.name)} ${tb.window_hours}h</th></tr>`;
+    $("campSub").textContent = `${tb.metric.name} over the last ${tb.window_hours} hours, ${rp ? "REPLAYED data" : "live"} from ${s.source}, biggest first`;
+    $("camps").innerHTML = s.campaigns.map(c => `<tr class="${over(c.value) ? "breach" : ""}"><td>${esc(c.name)}</td>`
+      + tb.measures.map(m => `<td class="num">${fmtU(tb.units[m], c.values[m])}</td>`).join("")
+      + `<td class="num cpa">${fmtU(tb.metric.unit, c.value)}</td></tr>`).join("");
+  } else {
+  $("campTitle").textContent = "Campaigns";
+  $("campHead").innerHTML = `<tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr>`;
   $("camps").innerHTML = s.campaigns.map(c => {
     const noConv = c.cpa == null && c.spend > 0;
     const breach = threshold != null && (noConv || c.cpa > threshold);
@@ -496,6 +511,7 @@ async function refresh() {
       <td class="num">${fmtMoney(c.spend)}</td><td class="num">${c.clicks}</td><td class="num">${c.conversions}</td>
       <td class="num cpa">${noConv ? "no conv" : fmtMoney(c.cpa)}</td></tr>`;
   }).join("");
+  }
 
   $("pending").innerHTML = s.pending.length ? s.pending.map(p => `<div class="pending">
       <div class="what"><b>${esc(({pause_campaign: "Pause", resume_campaign: "Resume"})[p.action_type] || p.action_type.replace(/_/g, " "))}</b> ${esc(nm(p.campaign_id || ""))} <span class="status">${esc(p.incident_id)} · ${esc(p.action_id)}</span>
@@ -809,6 +825,7 @@ function fmtU(u, v) {
     : a >= 1e3 ? (n / 1e3).toFixed(1) + "k" : n.toFixed(2).replace(/\.00$/, ""));
   if (u === "percent") return (n * 100).toFixed(1).replace(/\.0$/, "") + "%";
   if (u === "ratio") return n.toFixed(2) + "x";
+  if (u === "number" && a < 1e4) return n.toFixed(2).replace(/\.?0+$/, "");
   return a >= 1e4 ? (n / 1e3).toFixed(1) + "k" : Math.round(n).toLocaleString();
 }
 const spanTxt = h => h % 24 === 0 ? `${h / 24} day${h === 24 ? "" : "s"}` : `${h} h`;

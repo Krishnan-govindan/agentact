@@ -75,11 +75,11 @@ async def replay_step(reason: str) -> tuple[str, dict | None]:
     if name == "demo" or not mp:
         return name, None
     try:
-        st = await replay.advance(name, mp, sources.get_source(name))
+        st = await replay.advance(name, mp, sources.get_source(name), force=reason.startswith("ingest"))
     except Exception as exc:
         bus.emit("system", "replay error", f"{name}: {str(exc)[:200]}")
         return name, None
-    if st:
+    if st and st.get("moved"):
         _OVERVIEW.clear()
         # the loop's steps go to the timeline quietly; an ingest someone asked for is "data changed"
         step = "data changed" if reason.startswith("ingest") else "replay"
@@ -97,7 +97,10 @@ async def do_ingest(n_bad: int | None = None, reason: str = "ingest", tick_now: 
 
     name, st = await replay_step(reason)
     if name != "demo":
-        if st:
+        if st and not st.get("moved"):  # the live feed on a connection that moves its replay slowly
+            info = {"new_rows": 0, "replay": replay.public(st),
+                    "say": f"{st['short']} moves at most every {replay.every_seconds(name):.0f} s; checking it now."}
+        elif st:
             info = {"new_rows": 0, "replay": replay.public(st),
                     "say": f"The next hour of {st['short']} arrived (replayed real data, hour {st['hour']} "
                            f"of {st['hours']}, shown as {st['shown_as']:%H:00} UTC)."}
@@ -133,10 +136,25 @@ async def refresh_panel() -> None:
         parsed = od.parse_records(i.text for i in items)
         records = [i.text for i in items if "JSON:" in i.text]
         names = _campaign_names()
+        try:  # a metric of other data reads as its own name ("average fare"), its noun as the entity's
+            from . import connect, semantic as sem
+
+            conn, sp = await connect.current()
+            mp, sems = sp["mappings"].get(conn), sp["metrics"]
+        except Exception:
+            mp, sems = None, {}
+
+        def describe(rec) -> str:
+            m = sems.get(rec.metric)
+            if m is None or mp is None:
+                return od.describe_order(rec, names)
+            return od.describe_order(rec, names, sem.short_name(m)[:1].lower() + sem.short_name(m)[1:]
+                                     if not sem.short_name(m).isupper() else sem.short_name(m),
+                                     sem.unit_of(m), mp.entity_noun)
 
         def card(rec) -> dict:
             if rec.kind == "order":
-                text, warn = od.describe_order(rec, names), od.order_warning(rec)
+                text, warn = describe(rec), od.order_warning(rec)
             elif rec.kind == "lesson":
                 text, warn = od.describe_lesson(rec), None
             else:
@@ -172,7 +190,7 @@ def _campaign_names() -> dict:
         names.update({r["campaign_id"]: r["name"] for r in wh.select("SELECT campaign_id, name FROM campaigns")})
     except Exception:
         pass
-    for _t, rows, _r in _OVERVIEW.values():
+    for _t, rows, _r, _m in _OVERVIEW.values():
         names.update({r["campaign_id"]: r["name"] for r in rows})
     return names
 
@@ -521,8 +539,9 @@ class MetricIn(BaseModel):
 
 
 class MapIn(BaseModel):
-    role: str = Field(pattern=r"^(spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name)$")
-    column: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+    # a role (time, campaign, status, name, channel, objective), a measure or a breakdown: "measure:fare"
+    role: str = Field(pattern=r"^((measure|dimension):)?[a-z][a-z0-9_]{0,30}$")
+    column: str = Field(pattern=r"^(\*|(e\.)?[A-Za-z_][A-Za-z0-9_]{0,62})$")
 
 
 class ViewIdIn(BaseModel):
@@ -765,40 +784,65 @@ async def calls_end(cid: str):
 _OVERVIEW: dict = {}
 
 
-async def _campaigns() -> tuple[str, list[dict], dict | None]:
-    """Campaign table rows from the connection in use (demo: the synthetic warehouse), and its
-    replay (None when the data is live). Cached 15 s, and dropped whenever a replayed hour arrives."""
+def _table_metric(parsed: dict, mp) -> str | None:
+    """The metric the table of entities shows on non-ad data: the first standing order's, else the
+    first measure's total (trips, sales...)."""
+    for o in STATE["panel"].get("orders") or []:
+        if o.get("metric") in parsed["metrics"]:
+            return o["metric"]
+    return next((m for m in mp.measures if m in parsed["metrics"]), None)
+
+
+async def _campaigns() -> tuple[str, list[dict], dict | None, dict | None]:
+    """Rows for the table of campaigns (or of any entity) on the connection in use (demo: the
+    synthetic warehouse), its replay (None when live), and, on non-ad data, what the table shows.
+    Cached 15 s, and dropped whenever a replayed hour arrives."""
     import time as _time
 
     from . import connect, replay, semantic as sem, sources
 
     name, parsed = await connect.current()
     if name == "demo":
-        return name, simulate.cpa_last_2h(), None
+        return name, simulate.cpa_last_2h(), None, None
     hit = _OVERVIEW.get(name)
     if hit and _time.monotonic() - hit[0] < 15:
-        return name, hit[1], hit[2]
+        return name, hit[1], hit[2], hit[3]
     mp = parsed["mappings"].get(name)
     if not mp:
-        return name, [], None
+        return name, [], None, None
     src = sources.get_source(name)
     st = await replay.status(name, mp, src)
+    if not (sem.is_ads(mp) and "cpa" in parsed["metrics"]):
+        mid = _table_metric(parsed, mp)
+        if not mid:
+            return name, [], replay.public(st), None
+        metric, window = parsed["metrics"][mid], 24
+        rows = await src.query(sem.overview_sql(mp, metric, window, src.dialect, replay.clock_of(st),
+                                                biggest_first=True))
+        shown = list(mp.measures)[:4]
+        out = [{"campaign_id": r["campaign_id"], "name": r.get("name") or r["campaign_id"], "status": r.get("status"),
+                "values": {m: r.get(m) for m in shown}, "value": r.get("value")} for r in rows]
+        table = {"noun": mp.entity_noun, "window_hours": window, "measures": shown,
+                 "units": {m: ("count" if mp.measures[m] == "*" else mp.units.get(m, "number")) for m in shown},
+                 "metric": {"id": mid, "name": sem.short_name(metric), "unit": sem.unit_of(metric)}}
+        _OVERVIEW[name] = (_time.monotonic(), out, replay.public(st), table)
+        return name, out, replay.public(st), table
     rows = await src.query(sem.overview_sql(mp, parsed["metrics"]["cpa"], 2, src.dialect, replay.clock_of(st)))
     out = [{"campaign_id": r["campaign_id"], "name": r.get("name") or r["campaign_id"], "status": r.get("status"),
             "objective": r.get("objective"), "channel": r.get("channel"), "spend": round(r.get("spend") or 0, 2),
             "clicks": r.get("clicks") or 0, "conversions": r.get("conversions") or 0,
             "cpa": r.get("value")} for r in rows]
-    _OVERVIEW[name] = (_time.monotonic(), out, replay.public(st))
-    return name, out, replay.public(st)
+    _OVERVIEW[name] = (_time.monotonic(), out, replay.public(st), None)
+    return name, out, replay.public(st), None
 
 
 @app.get("/state")
 async def state():
     try:
-        source_name, camps, replayed = await _campaigns()
+        source_name, camps, replayed, table = await _campaigns()
     except Exception as exc:
         bus.emit("system", "source error", str(exc)[:200])
-        source_name, camps, replayed = "error", [], None
+        source_name, camps, replayed, table = "error", [], None, None
     pending = wh.select(
         """SELECT action_id, action_type, campaign_id, reason, incident_id, ts FROM actions_log
            WHERE status = 'needs_approval' AND ts > coalesce(
@@ -812,7 +856,7 @@ async def state():
         for c in camps:
             c["objective"] = objectives.get(c["campaign_id"])
     return json.loads(json.dumps({
-        "campaigns": camps, "source": source_name, "replay": replayed, "pending": pending, "recent": recent, "panel": STATE["panel"],
+        "campaigns": camps, "source": source_name, "replay": replayed, "table": table, "pending": pending, "recent": recent, "panel": STATE["panel"],
         "memory": STATE["memory"], "auto_watch": STATE["auto_watch"], "live_feed": STATE["live_feed"],
         "tick_running": _tick_lock.locked(), "last_tick": STATE["last_tick"],
         "settings": {"email": get_settings().email_on, "slack": get_settings().slack_on,

@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     cooldown_minutes: int = 30
     # Replay (public historical data played back hour by hour; see agentact/replay.py)
     replay_history_days: int = 14
+    replay_runway_days: int = 30   # long histories start this many days before their end
 
     # ElevenLabs
     elevenlabs_api_key: str = ""

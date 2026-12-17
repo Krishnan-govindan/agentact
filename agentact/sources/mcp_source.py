@@ -25,6 +25,7 @@ Results are parsed by sources/mcp_results.py, whatever the server's shape.
 from __future__ import annotations
 
 import os
+import time
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -43,6 +44,10 @@ def _log_dir() -> Path:
     return Path(os.environ.get("AGENTACT_DATA_DIR") or ROOT / "data").resolve() / "logs"
 
 
+_CACHE: dict[tuple[str, str], tuple[float, list[dict]]] = {}  # (connection, sql) -> answer
+_CACHE_MAX = 400
+
+
 class MCPSource:
     def __init__(self, name: str, cfg: dict):
         self.name = name
@@ -54,6 +59,9 @@ class MCPSource:
         self.action_tools = cfg.get("actions") or {}
         self.schemas = [s.strip() for x in (cfg.get("schemas") or []) for s in str(x).split(",") if s.strip()]
         self.timeout = float(cfg.get("timeout", 60))
+        # cache_seconds: answer the same SQL from memory for this long (a server with a query quota,
+        # like the public ClickHouse playground's 20 runs of each kind of query an hour)
+        self.cache_seconds = float(cfg.get("cache_seconds", 0) or 0)
         explicit = cfg.get("tools") or {}
         self.schema_via = cfg.get("schema_from") or (
             "tools" if "list_tables" in explicit and "describe_table" in explicit else "sql")
@@ -158,13 +166,25 @@ class MCPSource:
         return out
 
     async def query(self, sql: str) -> list[dict]:
-        data = await self._call(self.tools["query"], self._query_args(guard_sql(sql, self.dialect)))
+        sql = guard_sql(sql, self.dialect)
+        key = (self.name, sql)
+        if self.cache_seconds:
+            hit = _CACHE.get(key)
+            if hit and time.monotonic() - hit[0] < self.cache_seconds:
+                return [dict(r) for r in hit[1]]
+        data = await self._call(self.tools["query"], self._query_args(sql))
         rows = mcp_results.rows(data)
         if len(rows) < MAX_ROWS and mcp_results.truncated(data):
             # a short, cut answer would hide rows (a breaching campaign, a chart's bars): refuse it
             raise SourceError(f"{self.name}: the MCP server cut the result to {len(rows)} rows; raise its "
                               f"row or size limit (see config/connections.example.yaml)")
-        return rows[:MAX_ROWS]
+        rows = rows[:MAX_ROWS]
+        if self.cache_seconds:
+            if len(_CACHE) >= _CACHE_MAX:  # drop the oldest
+                for k in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:_CACHE_MAX // 4]:
+                    _CACHE.pop(k, None)
+            _CACHE[key] = (time.monotonic(), [dict(r) for r in rows])
+        return rows
 
     def actions(self) -> list[str]:
         return list(self.action_tools)

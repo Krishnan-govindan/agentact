@@ -17,6 +17,14 @@ Metric expressions use business measures, never physical columns, so one
 definition works on every connected database. Orders compile to SQL from
 order + metric + mapping; sqlglot translates to the source's dialect.
 
+Any business data, not only ads: a mapping names its own measures (`fare` = the
+fare_amount column, `trips` = "*", one per row), breakdowns (`borough`,
+`payment_type`) and what its entity is called (campaign, neighborhood, product).
+Ad data uses the five ad measures (spend, impressions, clicks, conversions,
+revenue), so CPA, CTR, ROAS and the rest apply. Other data gets a total and an
+average metric for each of its measures. A metric shows only on connections that
+map every measure it uses.
+
 Words people say ("conversion rate", "by platform", "under 2%") resolve to
 metric ids, dimensions and normalized thresholds here, deterministically. A
 term that matches nothing stays unresolved: it is never guessed.
@@ -33,14 +41,21 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from .sql_dialects import at, transpile as to_dialect
 
-MEASURES = ["spend", "impressions", "clicks", "conversions", "revenue"]
+MEASURES = ["spend", "impressions", "clicks", "conversions", "revenue"]  # the ad measures
 _MONEY = {"spend", "revenue"}
+ROWS = "rows"  # every mapping has it: one per row, so SUM(rows) counts rows
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$")
+_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+_COLREF = re.compile(r"^(e\.)?[A-Za-z_][A-Za-z0-9_]{0,62}$")  # a facts column, or e.col on the entity table
 _EXPR_OK = re.compile(r"^[\sA-Za-z_().,/*+\-0-9]+$")
-_EXPR_WORDS = set(MEASURES) | {"SUM", "NULLIF", "AVG", "COUNT", "MIN", "MAX", "COALESCE"}
+_FUNCS = {"SUM", "NULLIF", "AVG", "COUNT", "MIN", "MAX", "COALESCE"}
 _MID = r"^[a-z][a-z0-9_]{0,30}$"
 _TERM = re.compile(r"^[A-Za-z0-9 %'&/\-]{1,40}$")
-UNITS = ("currency", "percent", "count", "ratio")
+UNITS = ("currency", "percent", "count", "ratio", "number")
+MEASURE_UNITS = ("currency", "count", "number")
+# names the SQL already uses for its own columns
+_RESERVED = {"value", "name", "label", "channel", "objective", "campaign_id", "status", "flagged", "flag_value",
+             "total", "hour", "day", "week", "campaign"}
 
 # id: (label, expression, undefined_breaches, unit, better, synonyms)
 DEFAULT_METRICS = {
@@ -99,7 +114,11 @@ class Mapping(BaseModel):
     active_value: str = "active"
     channel_col: Optional[str] = None
     objective_col: Optional[str] = None
-    measures: dict[str, str] = Field(default_factory=dict)
+    measures: dict[str, str] = Field(default_factory=dict)  # measure id -> facts column, or "*" (one per row)
+    units: dict[str, str] = Field(default_factory=dict)     # measure id -> currency | count | number
+    dimensions: dict[str, str] = Field(default_factory=dict)  # breakdown id -> facts column, or e.col
+    entity_noun: str = "campaign"   # what one entity is called: campaign, neighborhood, product
+    time_is_date: bool = False      # the time column is a DATE (compared and bucketed as a timestamp)
     effective_from: Optional[str] = None
 
     @field_validator("table", "time", "entity", "entity_table", "entity_key", "name_col", "status_col",
@@ -112,10 +131,40 @@ class Mapping(BaseModel):
     @classmethod
     def _safe_measures(cls, v):
         for k, col in v.items():
-            if k not in MEASURES:
-                raise ValueError(f"unknown measure {k!r}")
-            _ident(col)
+            if not re.match(_MID, k) or k in _RESERVED or k == ROWS:
+                raise ValueError(f"measure name {k!r}: lower case letters, digits and _, not a reserved word")
+            if col != "*" and not _COLUMN.match(col):
+                raise ValueError(f"measure {k!r}: {col!r} is not a column name")
         return v
+
+    @field_validator("units")
+    @classmethod
+    def _safe_units(cls, v):
+        for k, u in v.items():
+            if not re.match(_MID, k) or u not in MEASURE_UNITS:
+                raise ValueError(f"unit of {k!r} must be one of {', '.join(MEASURE_UNITS)}")
+        return v
+
+    @field_validator("dimensions")
+    @classmethod
+    def _safe_dimensions(cls, v):
+        for k, col in v.items():
+            if not re.match(_MID, k) or k in {"total", "hour", "day", "week", "campaign"} or not _COLREF.match(col):
+                raise ValueError(f"breakdown {k!r} = {col!r}: a lower case name and a column (or e.column)")
+        return v
+
+    @field_validator("entity_noun")
+    @classmethod
+    def _safe_noun(cls, v):
+        if not re.match(r"^[a-z][a-z \-]{0,30}$", v):
+            raise ValueError("entity_noun: a lower case word, e.g. campaign, neighborhood, product")
+        return v
+
+    @model_validator(mode="after")
+    def _entity_columns(self):
+        if not self.entity_table and any(c.startswith("e.") for c in self.dimensions.values()):
+            raise ValueError("a breakdown on e.column needs entity_table")
+        return self
 
     @field_validator("active_value")
     @classmethod
@@ -125,6 +174,30 @@ class Mapping(BaseModel):
         return v
 
 
+def safe_expr(v: str) -> str:
+    """A metric expression is arithmetic over measures and a few aggregates, nothing else:
+    measures are lower case names, functions SUM/NULLIF/AVG/COUNT/MIN/MAX/COALESCE, numbers,
+    + - * / and brackets. No comments, strings, dots (other than in numbers) or other calls.
+    Whether each measure exists is checked against the mapping in use when it is defined."""
+    bad = ValueError("metric expressions may use only measures (lower case names such as spend, conversions "
+                     "or fare), numbers, + - * / and SUM/NULLIF/AVG/COUNT/MIN/MAX/COALESCE")
+    v = re.sub(r"\b(sum|nullif|avg|count|min|max|coalesce)\s*\(", lambda m: m.group(1).upper() + "(", str(v))
+    if (not _EXPR_OK.match(v) or len(v) > 300 or "--" in v or "/*" in v or "*/" in v
+            or re.search(r"(?<![0-9])\.|\.(?![0-9])", v)):
+        raise bad
+    for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", v):
+        w, called = m.group(0), v[m.end():].lstrip().startswith("(")
+        if (called and w not in _FUNCS) or (not called and (w in _FUNCS or not re.match(_MID, w))):
+            raise bad
+    try:
+        import sqlglot
+
+        sqlglot.parse_one(f"SELECT {v}", read="postgres")
+    except Exception as exc:
+        raise ValueError(f"metric expression doesn't parse: {str(exc)[:80]}") from exc
+    return v
+
+
 class Metric(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
     kind: str = "metric"
@@ -132,7 +205,7 @@ class Metric(BaseModel):
     label: str = ""
     expr: str
     undefined_breaches: bool = False  # e.g. CPA with spend but no conversions counts as over
-    unit: Optional[str] = Field(default=None, pattern=r"^(currency|percent|count|ratio)$")
+    unit: Optional[str] = Field(default=None, pattern=r"^(currency|percent|count|ratio|number)$")
     better: Optional[str] = Field(default=None, pattern=r"^(higher|lower)$")
     synonyms: list[str] = Field(default_factory=list, max_length=12)
     scope: Optional[str] = Field(default=None, pattern=r"^call:CALL-\d{1,4}$")  # set: only that call's charts use it
@@ -141,10 +214,7 @@ class Metric(BaseModel):
     @field_validator("expr")
     @classmethod
     def _safe_expr(cls, v):
-        if not _EXPR_OK.match(v) or not set(re.findall(r"[A-Za-z_]+", v)) <= _EXPR_WORDS:
-            raise ValueError("metric expressions may use only spend, impressions, clicks, conversions, "
-                             "revenue, numbers, + - * / and SUM/NULLIF/AVG/COUNT/MIN/MAX/COALESCE")
-        return v
+        return safe_expr(v)
 
     @field_validator("synonyms")
     @classmethod
@@ -205,27 +275,130 @@ def default_metric_records() -> list[str]:
     return recs
 
 
+# ---- what a mapping offers: measures, breakdowns, the metrics they make ------------------------
+
+def measure_cols(mp: "Mapping") -> dict[str, str]:
+    """Every measure of a mapping, with the implicit `rows` (one per row)."""
+    return {**mp.measures, ROWS: "*"}
+
+
+def is_ads(mp: "Mapping") -> bool:
+    """Ad data: the measures the Investigator's ad patterns (and CPA, CTR, ...) need are mapped."""
+    return {"spend", "clicks", "conversions"} <= set(mp.measures)
+
+
+def time_sql(mp: "Mapping") -> str:
+    return f"CAST(f.{mp.time} AS TIMESTAMP)" if mp.time_is_date else f"f.{mp.time}"
+
+
+def measure_sql(mp: "Mapping", mid: str) -> str:
+    """The SQL one row contributes to a measure: its column, or 1 for a row count."""
+    col = measure_cols(mp).get(mid)
+    if col is None:
+        raise ValueError(f"measure {mid!r} is not mapped for {mp.connection}")
+    return "1" if col == "*" else f"f.{col}"
+
+
+def dim_cols(mp: "Mapping") -> dict[str, str]:
+    """Breakdown id -> SQL column, besides time, total and the entity (campaign)."""
+    ent = "e" if mp.entity_table else "f"
+    out = {}
+    if mp.channel_col:
+        out["channel"] = f"{ent}.{mp.channel_col}"
+    if mp.objective_col and mp.entity_table:
+        out["objective"] = f"e.{mp.objective_col}"
+    for k, col in mp.dimensions.items():
+        out[k] = col if col.startswith("e.") else f"f.{col}"
+    return out
+
+
+def words_of(name: str) -> str:
+    """fare_amount -> 'fare amount'."""
+    return name.replace("_", " ").strip()
+
+
+def _label_of(name: str) -> str:
+    w = words_of(name)
+    return w[:1].upper() + w[1:]
+
+
+def mapping_metrics(mp: "Mapping") -> dict[str, "Metric"]:
+    """Metrics every mapping gets for its own measures: a total for each, an average for each
+    measured column, and a row count. Ad measures are covered by DEFAULT_METRICS instead."""
+    out: dict[str, Metric] = {}
+    named_count = any(c == "*" for c in mp.measures.values())
+    for mid, col in measure_cols(mp).items():
+        if mid in DEFAULT_METRICS or (mid == ROWS and (named_count or is_ads(mp))):
+            continue
+        unit = "count" if col == "*" else mp.units.get(mid, "number")
+        label = "Rows" if mid == ROWS else _label_of(mid)
+        syn = [s for s in (f"total {words_of(mid)}", f"number of {words_of(mid)}" if unit == "count" else "")
+               if s and _TERM.match(s)]
+        out[mid] = Metric(id=mid, label=label, expr=f"SUM({mid})", unit=unit, synonyms=syn)
+        aid = f"avg_{mid}"
+        if col != "*" and re.match(_MID, aid):
+            asyn = [s for s in (f"average {words_of(mid)}", f"avg {words_of(mid)}", f"mean {words_of(mid)}")
+                    if _TERM.match(s)]
+            out[aid] = Metric(id=aid, label=f"Average {words_of(mid)}", expr=f"AVG({mid})",
+                              unit="number" if unit == "count" else unit, synonyms=asyn)
+    return out
+
+
+def applicable(m: "Metric", mp: Optional["Mapping"]) -> bool:
+    """A metric can run on a mapping when every measure it uses is mapped there."""
+    return mp is None or measures_in(m.expr) <= set(measure_cols(mp))
+
+
+def metrics_on(metrics: dict[str, "Metric"], mp: Optional["Mapping"]) -> dict[str, "Metric"]:
+    """The metrics a connection can use: its own generated ones, then the defined ones that fit it."""
+    every = {**(mapping_metrics(mp) if mp else {}), **metrics}
+    return {k: m for k, m in every.items() if applicable(m, mp)}
+
+
+def vocabulary(mp: Optional["Mapping"], metrics: dict[str, "Metric"]) -> str:
+    """One paragraph for the LLM prompts: what this data has and what it can be broken down by."""
+    if mp is None:
+        return ""
+    noun = mp.entity_noun
+    meas = ", ".join(f"{k} ({'one per row' if c == '*' else c})" for k, c in mp.measures.items())
+    dims = ", ".join([f"{noun} (the {noun})", *dim_cols(mp), "hour", "day", "week", "total"])
+    mets = ", ".join(f"{k} ({short_name(m)})" for k, m in list(metrics.items())[:40])
+    return (f"Data in use: connection {mp.connection}, facts in {mp.table} by {mp.time}; each {noun} is "
+            f"{mp.entity}.\nMeasures: {meas or 'none'}.\nBreakdowns: {dims}.\nMetrics: {mets}.")
+
+
 # ---- units, words and thresholds ------------------------------------------------------------
 
 _RATIO = re.compile(r"^SUM\((\w+)\)/NULLIF\(SUM\((\w+)\),0\)(\*\d+(\.\d+)?)?$")
-_SINGLE = re.compile(r"^SUM\((\w+)\)$")
+_SINGLE = re.compile(r"^(SUM|AVG|MIN|MAX)\((\w+)\)$")
 
 
-def infer_unit(expr: str) -> str:
+def infer_unit(expr: str, units: Optional[dict] = None) -> str:
     """Unit of a metric from its expression: money/count is currency, count/count is percent,
-    money/money is a ratio (ROAS), a plain SUM is currency or a count."""
+    money/money is a ratio (ROAS), a plain SUM is currency or a count. `units` adds a mapping's
+    own measures (fare: currency, distance: number)."""
+    units = units or {}
+    money = _MONEY | {k for k, u in units.items() if u == "currency"}
+    plain = {k for k, u in units.items() if u == "number"}
     e = re.sub(r"\s+", "", expr)
     m = _RATIO.match(e)
     if m:
         num, den, mult = m.group(1), m.group(2), m.group(3)
-        if num in _MONEY and den not in _MONEY:
+        if num in money and den not in money:
             return "currency"
-        if num in _MONEY or den in _MONEY or mult:
+        if num in plain and not mult:
+            return "number"
+        if num in money or den in money or mult:
             return "ratio"
         return "percent"
     m = _SINGLE.match(e)
     if m:
-        return "currency" if m.group(1) in _MONEY else "count"
+        fn, x = m.group(1), m.group(2)
+        if x in money:
+            return "currency"
+        if x in plain or fn == "AVG":
+            return "number"
+        return "count"
     return "ratio"
 
 
@@ -242,14 +415,16 @@ def synonyms_of(m: Metric) -> list[str]:
 
 
 def short_name(m: Metric) -> str:
-    """CVR, CPA, ROAS for short ids; the label otherwise."""
-    if len(m.id) <= 4:
+    """CVR, CPA, ROAS for short ids; the label otherwise (a short id that is a word, like tips
+    or fare, reads as its label)."""
+    if len(m.id) <= 4 and (m.label or "").strip().lower() != words_of(m.id).lower():
         return m.id.upper()
     return re.sub(r"\s*\(.*?\)", "", m.label or "").strip() or m.id.replace("_", " ").capitalize()
 
 
 def measures_in(expr: str) -> set[str]:
-    return set(re.findall(r"\b(" + "|".join(MEASURES) + r")\b", expr))
+    """The measures an expression uses (every lower case name; functions are in capitals)."""
+    return {w for w in re.findall(r"\b[a-z][a-z0-9_]*\b", expr or "")}
 
 
 def _norm(s: str) -> str:
@@ -271,12 +446,30 @@ def resolve_metric(term: str, metrics: dict[str, Metric]) -> Optional[str]:
     return None
 
 
-def resolve_dimension(term: str) -> Optional[str]:
+def resolve_dimension(term: str, mp: Optional["Mapping"] = None) -> Optional[str]:
+    """A breakdown id from what was said: the mapping's own breakdowns and its entity's noun
+    ("by neighborhood" is the entity, id `campaign`), then the built-in words."""
     t = re.sub(r"^(by|per|each|for each|across|over) ", "", _norm(term or ""))
+    if mp is not None:
+        if t == _norm(mp.entity_noun):
+            return "campaign"
+        cols = dim_cols(mp)
+        for d in cols:
+            if t in {_norm(d), _norm(words_of(d))}:
+                return d
+        for d, col in mp.dimensions.items():
+            if t == _norm(words_of(col.split(".")[-1])):
+                return d
     for dim, words in DIMENSIONS.items():
         if t in {_norm(w) for w in words}:
             return dim
     return None
+
+
+def dimension_names(mp: Optional["Mapping"]) -> list[str]:
+    """What a chart can be broken down by on this mapping, in words."""
+    extra = list(dim_cols(mp)) if mp else ["channel", "objective"]
+    return [mp.entity_noun if mp else "campaign", *(words_of(d) for d in extra), "hour", "day", "week"]
 
 
 def threshold_value(unit: str, number: float, said: Optional[str] = None) -> float:
@@ -305,16 +498,23 @@ def fmt_value(unit: str, v: Optional[float]) -> str:
         return f"{v * 100:.1f}%".replace(".0%", "%")
     if unit == "ratio":
         return f"{v:.2f}x"
+    if unit == "number":
+        return f"{v:,.2f}".rstrip("0").rstrip(".")
     return f"{v:,.0f}"
 
 
 def render_mapping(mp: Mapping, how: str) -> str:
-    meas = ", ".join(f"{k} = {v}" for k, v in mp.measures.items())
+    meas = ", ".join(f"{k} = {'one per row' if v == '*' else v}" + (f" ({mp.units[k]})" if k in mp.units else "")
+                     for k, v in mp.measures.items())
+    dims = ", ".join(f"{k} = {v}" for k, v in mp.dimensions.items())
+    noun = mp.entity_noun
     return (f"TABLE MAPPING for connection {mp.connection} · v{mp.version} · {how}\n"
-            f"Facts table {mp.table}: time column {mp.time}, campaign column {mp.entity}; measures: {meas}.\n"
-            + (f"Campaigns table {mp.entity_table} (key {mp.entity_key}, name {mp.name_col}, status {mp.status_col}"
-               f" = '{mp.active_value}' when running, channel {mp.channel_col}, objective {mp.objective_col}).\n"
-               if mp.entity_table else "")
+            f"Facts table {mp.table}: time column {mp.time}{' (a date)' if mp.time_is_date else ''}, "
+            f"{noun} column {mp.entity}; measures: {meas}.\n"
+            + (f"Breakdowns: {dims}.\n" if dims else "")
+            + (f"{_label_of(noun)}s table {mp.entity_table} (key {mp.entity_key}, name {mp.name_col}, status "
+               f"{mp.status_col} = '{mp.active_value}' when running, channel {mp.channel_col}, objective "
+               f"{mp.objective_col}).\n" if mp.entity_table else "")
             + f"JSON: {mp.model_dump_json(exclude_none=True)}")
 
 
@@ -359,15 +559,13 @@ LIVE = Clock()
 
 
 def _expr_sql(expr: str, mp: Mapping) -> str:
-    def col(m):
-        name = m.group(0)
-        if name in MEASURES:
-            if name not in mp.measures:
-                raise ValueError(f"measure {name!r} is not mapped for {mp.connection}")
-            return f"f.{mp.measures[name]}"
-        return name
+    """A metric expression over measures -> SQL over the mapped columns."""
+    return re.sub(r"\b[a-z][a-z0-9_]*\b", lambda m: measure_sql(mp, m.group(0)), expr)
 
-    return re.sub(r"\b[a-z_]+\b", col, expr)
+
+def _measure_totals(mp: Mapping) -> list[str]:
+    """SUM of every mapped measure, named after it (a row count for a "*" measure)."""
+    return [f"{'COUNT(*)' if c == '*' else f'SUM(f.{c})'} AS {k}" for k, c in mp.measures.items()]
 
 
 def _dims(mp: Mapping) -> tuple[str, str, list[str]]:
@@ -390,7 +588,8 @@ def compile_order(order, metric: Metric, mp: Mapping, dialect: str, clock: Clock
     """Deterministic SQL: rows for active campaigns that trip the order's rule in its window."""
     frm, active, dims = _dims(mp)
     value = _expr_sql(metric.expr, mp)
-    where = [active, f"f.{mp.time} >= {clock.since(order.window_hours)}", *clock.arrived(f"f.{mp.time}")]
+    t = time_sql(mp)
+    where = [active, f"{t} >= {clock.since(order.window_hours)}", *clock.arrived(t)]
     scope = order.scope
     if scope.campaign_id:
         where.append(f"f.{mp.entity} = '{scope.campaign_id}'")
@@ -399,11 +598,12 @@ def compile_order(order, metric: Metric, mp: Mapping, dialect: str, clock: Clock
     if scope.channel and mp.channel_col:
         where.append(f"{'e' if mp.entity_table else 'f'}.{mp.channel_col} = '{scope.channel}'")
     cond = f"({value}) {order.op} {float(order.threshold)}"
-    if metric.undefined_breaches and order.op in (">", ">="):
-        den = re.search(r"NULLIF\(\s*SUM\(\s*([a-z_]+)\s*\)", metric.expr)
-        if den:
-            cond = f"({cond} OR (SUM(f.{mp.measures['spend']}) > 0 AND {_expr_sql(f'SUM({den.group(1)})', mp)} = 0))"
-    meas = [f"SUM(f.{mp.measures[m]}) AS {m}" for m in MEASURES if m in mp.measures]
+    ratio = _RATIO.match(re.sub(r"\s+", "", metric.expr))
+    if metric.undefined_breaches and order.op in (">", ">=") and ratio:
+        # e.g. CPA: spend but no conversions counts as over the limit
+        num, den = (_expr_sql(f"SUM({x})", mp) for x in ratio.group(1, 2))
+        cond = f"({cond} OR ({num} > 0 AND {den} = 0))"
+    meas = _measure_totals(mp)
     group = ", ".join(str(i + 1) for i in range(len(dims)))
     sql = (f"SELECT {', '.join(dims)}, {', '.join(meas)}, ROUND(CAST({value} AS NUMERIC), 2) AS value\n"
            f"FROM {frm}\nWHERE {' AND '.join(where)}\nGROUP BY {group}\nHAVING {cond}\nORDER BY 1")
@@ -411,10 +611,12 @@ def compile_order(order, metric: Metric, mp: Mapping, dialect: str, clock: Clock
 
 
 def facts_sql(mp: Mapping, window: int, dialect: str, clock: Clock = LIVE) -> str:
-    """Per active campaign: window spend/clicks/conversions and clicks vs the prior 24 h."""
+    """Per active campaign: window spend/clicks/conversions and clicks vs the prior 24 h (ad data)."""
+    if not is_ads(mp):
+        raise ValueError(f"{mp.connection} is not ad data (no spend, clicks and conversions)")
     frm, active, dims = _dims(mp)
-    sp, cl, cv = (f"f.{mp.measures.get(k, k)}" for k in ("spend", "clicks", "conversions"))
-    t = f"f.{mp.time}"
+    sp, cl, cv = (f"f.{mp.measures[k]}" for k in ("spend", "clicks", "conversions"))
+    t = time_sql(mp)
     w, base = clock.since(window), clock.since(window + 24)
     where = " AND ".join([active, f"{t} >= {base}", *clock.arrived(t)])
     sql = (f"SELECT {dims[0]}, {dims[2]},\n"
@@ -436,7 +638,7 @@ DEMO_MAPPING = Mapping(
               "conversions": "conversions", "revenue": "revenue"})
 
 
-_FILTER_VALUE = re.compile(r"^[A-Za-z0-9_\- ]{1,64}$")
+_FILTER_VALUE = re.compile(r"^[A-Za-z0-9_\- .,&/()]{1,64}$")
 
 
 class Flag(BaseModel):
@@ -450,12 +652,20 @@ class Filters(BaseModel):
     channel: Optional[str] = None
     objective: Optional[str] = None
     campaign_id: Optional[str] = None
+    dims: dict[str, str] = Field(default_factory=dict)  # any other breakdown: {"borough": "Manhattan"}
 
     @field_validator("channel", "objective", "campaign_id")
     @classmethod
     def _safe(cls, v):
         if v is not None and not _FILTER_VALUE.match(v):
             raise ValueError("unsafe filter value")
+        return v
+
+    @field_validator("dims")
+    @classmethod
+    def _safe_dims(cls, v):
+        if len(v) > 4 or any(not re.match(_MID, k) or not _FILTER_VALUE.match(x) for k, x in v.items()):
+            raise ValueError("unsafe filter")
         return v
 
 
@@ -470,7 +680,7 @@ class View(BaseModel):
     title: str = Field(max_length=120)
     metrics: list[str] = Field(default_factory=list, max_length=4)
     metric: Optional[str] = Field(default=None, pattern=_MID)  # first metric, kept for v1 readers
-    by: str = Field(default="channel", pattern=r"^(channel|campaign|objective|hour|day|week|total)$")
+    by: str = Field(default="channel", pattern=_MID)  # a breakdown: built-in or the mapping's own
     window_hours: int = Field(ge=1, le=24 * 90)
     chart: str = Field(default="bar", pattern=r"^(bar|line|table|kpi)$")
     filters: Filters = Field(default_factory=Filters)
@@ -532,7 +742,19 @@ def describe_flag(f: Flag, metrics: Optional[dict] = None) -> str:
     return f"{name} {_OPWORD[f.op]} {fmt_value(unit, f.threshold)}"
 
 
-def describe_view(v: View, metrics: Optional[dict] = None) -> str:
+def by_words(by: str, noun: str = "campaign") -> str:
+    """How a breakdown is said: the entity by its noun, others in words."""
+    return noun if by == "campaign" else words_of(by)
+
+
+def filter_words(fl: Filters, noun: str = "campaign") -> list[str]:
+    out = [f"channel {fl.channel}"] if fl.channel else []
+    out += [f"objective {fl.objective}"] if fl.objective else []
+    out += [f"{noun} {fl.campaign_id}"] if fl.campaign_id else []
+    return out + [f"{words_of(k)} {val}" for k, val in fl.dims.items()]
+
+
+def describe_view(v: View, metrics: Optional[dict] = None, noun: str = "campaign") -> str:
     """Plain words: 'spend and conversions by channel over the last 30 days, flagging CVR under 2%'."""
     def spoken(n: str) -> str:
         return n if n.isupper() else n[:1].lower() + n[1:]
@@ -540,9 +762,9 @@ def describe_view(v: View, metrics: Optional[dict] = None) -> str:
     names = [spoken(short_name(metrics[m])) if metrics and m in metrics else m for m in v.metrics]
     names += [f"'{t}'" for t in v.missing]
     what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    by = "" if v.by == "total" else f" by {v.by}"
+    by = "" if v.by == "total" else f" by {by_words(v.by, noun)}"
     out = f"{what}{by} over the last {_span(v.window_hours)}"
-    filt = [f"{k.replace('_id', '')} {val}" for k, val in v.filters.model_dump(exclude_none=True).items()]
+    filt = filter_words(v.filters, noun)
     if filt:
         out += f", only {', '.join(filt)}"
     if v.flag:
@@ -552,10 +774,10 @@ def describe_view(v: View, metrics: Optional[dict] = None) -> str:
     return out
 
 
-def render_view(v: View, words: str, metrics: Optional[dict] = None) -> str:
+def render_view(v: View, words: str, metrics: Optional[dict] = None, noun: str = "campaign") -> str:
     state = "" if v.status == "active" else f"\nStatus: {v.status}" + (
         f" (no definition yet for: {', '.join(v.missing)})" if v.missing else "")
-    return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {describe_view(v, metrics)} as a {v.chart} chart."
+    return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {describe_view(v, metrics, noun)} as a {v.chart} chart."
             f"{state}\nSaid by: {v.said_by or 'owner'} (\"{words[:200]}\")"
             + (f"\nOn dashboard {v.dashboard}" if v.dashboard else "")
             + f"\nJSON: {v.model_dump_json(exclude_none=True)}")
@@ -634,22 +856,26 @@ def _fit_chart(chart: Optional[str], by: str) -> str:
     return chart if chart in ("bar", "line", "table", "kpi") else default_chart(by)
 
 
-def auto_title(metric_ids: list[str], missing: list[str], by: str, metrics: dict) -> str:
+def auto_title(metric_ids: list[str], missing: list[str], by: str, metrics: dict, noun: str = "campaign") -> str:
     names = [short_name(metrics[m]) if m in metrics else m for m in metric_ids] + missing
     title = " & ".join(names[:3]) or "Chart"
     title = title[:1].upper() + title[1:]
-    return (title + ("" if by == "total" else f" by {by}"))[:120]
+    return (title + ("" if by == "total" else f" by {by_words(by, noun)}"))[:120]
 
 
 def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 1,
-               base: Optional[View] = None) -> tuple[Optional[View], list[str]]:
+               base: Optional[View] = None, mp: Optional[Mapping] = None) -> tuple[Optional[View], list[str]]:
     """What was said (Intake's view spec) → a validated View, plus notes to read back.
 
     Refining (base given) keeps every field the spec leaves out. Returns (None, [reason])
-    when nothing sensible can be saved.
+    when nothing sensible can be saved. `mp`, the mapping in use, adds its own breakdowns
+    ("by borough") and names its entity ("by neighborhood").
     """
     notes: list[str] = []
-    data = base.model_dump() if base else {"by": "channel", "window_hours": 24, "metrics": [], "missing": []}
+    dims = dim_cols(mp) if mp else {"channel": "", "objective": ""}
+    noun = mp.entity_noun if mp else "campaign"
+    first_by = "channel" if "channel" in dims else "total"
+    data = base.model_dump() if base else {"by": first_by, "window_hours": 24, "metrics": [], "missing": []}
     terms = spec.get("metrics")
     if terms is None and spec.get("metric"):
         terms = [spec["metric"]]
@@ -674,17 +900,34 @@ def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 
         if len(found) > 4:
             notes.append("A chart shows at most 4 metrics; I kept the first 4.")
     if spec.get("by"):
-        dim = resolve_dimension(str(spec["by"]))
-        if not dim:
-            return None, [f"I can break charts down by channel, campaign, objective, hour, day or week, or show "
-                          f"a total; not '{str(spec['by'])[:40]}'. Nothing was saved."]
+        dim = resolve_dimension(str(spec["by"]), mp)
+        if not dim or (dim not in (*TIME_DIMS, "total", "campaign") and dim not in dims):
+            return None, [f"I can break charts down by {', '.join(dimension_names(mp))}, or show a total; "
+                          f"not '{str(spec['by'])[:40]}'. Nothing was saved."]
         data["by"] = dim
     if spec.get("window_hours"):
         data["window_hours"] = max(1, min(24 * 90, int(spec["window_hours"])))
     if spec.get("filters"):
-        f = {k: str(v).strip().lower() if k == "channel" else str(v).strip()
-             for k, v in dict(spec["filters"]).items() if v not in (None, "", "null") and k in Filters.model_fields}
-        data["filters"] = {**(data.get("filters") or {}), **f}
+        f = dict(data.get("filters") or {})
+        extra = dict(f.get("dims") or {})
+        for k, v in dict(spec["filters"]).items():
+            if v in (None, "", "null") or k == "dims":
+                continue
+            v = str(v).strip()
+            key = k if k in ("channel", "objective", "campaign_id") else resolve_dimension(str(k), mp)
+            if key == "campaign":
+                key = "campaign_id"
+            if key == "channel":
+                f["channel"] = v.lower()
+            elif key in ("objective", "campaign_id"):
+                f[key] = v
+            elif key and key in dims:
+                extra[key] = v
+            else:
+                notes.append(f"I can't filter by '{str(k)[:30]}' on this data, so the chart shows everything.")
+        if extra:
+            f["dims"] = extra
+        data["filters"] = f
     if "compare" in spec and spec["compare"] is not None:
         data["compare"] = "previous_period" if str(spec["compare"]).lower() in ("previous_period", "previous", "true",
                                                                                  "yes", "prior") else "none"
@@ -703,13 +946,13 @@ def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 
     changed_shape = bool(terms) or bool(spec.get("by"))
     title = str(spec.get("title") or "").strip()[:120]
     data["title"] = title or (base.title if base and not changed_shape else
-                              auto_title(data["metrics"], data["missing"], data["by"], metrics))
+                              auto_title(data["metrics"], data["missing"], data["by"], metrics, noun))
     data["status"] = "needs_definition" if data["missing"] else "active"
     data.update(id=vid, version=version, kind="view", metric=None)
     if data["missing"]:
+        built = ", ".join(mp.measures) if mp and mp.measures else "spend, impressions, clicks, conversions or revenue"
         notes.append(f"I don't have a definition for {', '.join(repr(t) for t in data['missing'])} yet, so the chart "
-                     "shows a placeholder. Define it from spend, impressions, clicks, conversions or revenue "
-                     "(for example 'define X as ...') and it fills in.")
+                     f"shows a placeholder. Define it from {built} (for example 'define X as ...') and it fills in.")
     try:
         return View.model_validate(data), notes
     except ValidationError as exc:
@@ -720,27 +963,34 @@ def _t(sql: str, dialect: str) -> str:
     return to_dialect(sql, dialect)
 
 
-def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str, clock: Clock = LIVE) -> str:
+def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str, clock: Clock = LIVE,
+                 biggest_first: bool = False) -> str:
     """Every campaign with its status, window totals and the metric value (for the campaigns table)."""
     frm, _active, dims = _dims(mp)
     status = f"e.{mp.status_col}" if (mp.entity_table and mp.status_col) else "'active'"
-    meas = [f"SUM(f.{mp.measures[m]}) AS {m}" for m in MEASURES if m in mp.measures]
-    where = " AND ".join([f"f.{mp.time} >= {clock.since(window)}", *clock.arrived(f"f.{mp.time}")])
+    meas = _measure_totals(mp)
+    t = time_sql(mp)
+    where = " AND ".join([f"{t} >= {clock.since(window)}", *clock.arrived(t)])
     sql = (f"SELECT {', '.join(dims)}, {status} AS status, {', '.join(meas)}, "
            f"ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\nFROM {frm}\n"
            f"WHERE {where}\n"
-           f"GROUP BY 1, 2, 3, 4, 5\nORDER BY 1")
+           f"GROUP BY 1, 2, 3, 4, 5\nORDER BY {'value DESC' if biggest_first else '1'}")
     return _t(sql, dialect)
 
 
 def _label_sql(by: str, mp: Mapping, clock: Clock = LIVE) -> str:
-    ent = "e" if mp.entity_table else "f"
     if by in TIME_DIMS:
-        return f"date_trunc('{by}', {clock.shown('f.' + mp.time)})"
-    return {"campaign": (f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"),
-            "channel": (f"{ent}.{mp.channel_col}" if mp.channel_col else "'all'"),
-            "objective": (f"e.{mp.objective_col}" if mp.entity_table and mp.objective_col else "'all'"),
-            "total": "'Total'"}[by]
+        return f"date_trunc('{by}', {clock.shown(time_sql(mp))})"
+    if by == "campaign":
+        return f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"
+    if by == "total":
+        return "'Total'"
+    cols = dim_cols(mp)
+    if by in cols:
+        return cols[by]
+    if by in ("channel", "objective"):  # an ad chart on data without that column: one bar
+        return "'all'"
+    raise ValueError(f"{mp.connection} has no breakdown called {by!r}")
 
 
 def _filters_sql(fl: Filters, mp: Mapping) -> list[str]:
@@ -756,6 +1006,12 @@ def _filters_sql(fl: Filters, mp: Mapping) -> list[str]:
         out.append(f"LOWER(e.{mp.objective_col}) = '{fl.objective.lower()}'")
     if fl.campaign_id:
         out.append(f"f.{mp.entity} = '{fl.campaign_id}'")
+    cols = dim_cols(mp)
+    for k, val in fl.dims.items():
+        if k not in cols:
+            raise ValueError(f"{mp.connection} has no breakdown called {k!r} to filter by")
+        # as text: a ClickHouse Enum or a number compares the same way as a string column
+        out.append(f"LOWER(CAST({cols[k]} AS VARCHAR(255))) = '{val.lower()}'")
     return out
 
 
@@ -772,7 +1028,7 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str, clo
     if flag:
         cols.append(f"{_expr_sql(metrics[flag.metric].expr, mp)} AS flag_value")
     filt = _filters_sql(v.filters, mp)
-    t, w = f"f.{mp.time}", int(v.window_hours)
+    t, w = time_sql(mp), int(v.window_hours)
 
     def period(start: int, end: int) -> str:
         where = [f"{t} >= {clock.since(start)}"]

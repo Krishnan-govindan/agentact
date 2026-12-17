@@ -67,9 +67,56 @@ connections:
     description: Public ClickHouse SQL Playground (real data, read-only, no sign-up)
     env: {CLICKHOUSE_HOST: sql-clickhouse.clickhouse.com, CLICKHOUSE_PORT: "8443",
           CLICKHOUSE_USER: demo, CLICKHOUSE_PASSWORD: "", CLICKHOUSE_SECURE: "true"}
+    # The playground runs each kind of query at most 20 times an hour for its demo user: keep
+    # answers for 10 minutes, and let the watcher loop move a replay only every 200 seconds.
+    cache_seconds: 600
+    replay_every_seconds: 200
     # The playground holds 100+ databases; read these (NYC taxi trips, UK house prices,
     # Yandex.Metrica web analytics). Add others, e.g. github, stackoverflow, imdb, noaa.
     schemas: [nyc_taxi, uk, metrica]
+
+  # Ready to use, no sign-up, no LLM needed to map them: real public data on the same playground,
+  # replayed hour by hour. `mapping:` is the layout AgentAct uses the first time you say "use nyc_taxi".
+  nyc_taxi:
+    <<: *clickhouse
+    description: 3 million New York taxi trips, Jul to Sep 2015 (real data, replayed; ClickHouse playground)
+    env: {CLICKHOUSE_HOST: sql-clickhouse.clickhouse.com, CLICKHOUSE_PORT: "8443",
+          CLICKHOUSE_USER: demo, CLICKHOUSE_PASSWORD: "", CLICKHOUSE_SECURE: "true"}
+    # The playground runs each kind of query at most 20 times an hour for its demo user: keep
+    # answers for 10 minutes, and let the watcher loop move a replay only every 200 seconds.
+    cache_seconds: 600
+    replay_every_seconds: 200
+    schemas: [nyc_taxi]
+    replay: on
+    mapping:
+      table: nyc_taxi.trips_small
+      time: pickup_datetime
+      entity: pickup_ntaname
+      entity_noun: neighborhood
+      measures: {trips: "*", fare: fare_amount, tips: tip_amount, amount: total_amount, distance: trip_distance,
+                 passengers: passenger_count}
+      units: {fare: currency, tips: currency, amount: currency, distance: number, passengers: count}
+      dimensions: {payment_type: payment_type, dropoff: dropoff_ntaname}
+
+  uk_house_prices:
+    <<: *clickhouse
+    description: 31 million UK property sales, 1995 to 2026 (real data, replayed; ClickHouse playground)
+    env: {CLICKHOUSE_HOST: sql-clickhouse.clickhouse.com, CLICKHOUSE_PORT: "8443",
+          CLICKHOUSE_USER: demo, CLICKHOUSE_PASSWORD: "", CLICKHOUSE_SECURE: "true"}
+    # The playground runs each kind of query at most 20 times an hour for its demo user: keep
+    # answers for 10 minutes, and let the watcher loop move a replay only every 200 seconds.
+    cache_seconds: 600
+    replay_every_seconds: 200
+    schemas: [uk]
+    replay: on
+    mapping:
+      table: uk.uk_price_paid
+      time: date
+      entity: town
+      entity_noun: town
+      measures: {sales: "*", price: price}
+      units: {price: currency}
+      dimensions: {property_type: type, county: county, district: district, new_build: is_new, tenure: duration}
 
   # ---- The bundled reference server (SYNTHETIC multi-channel ads DB, see docker-compose) ----
   ads_mcp:
