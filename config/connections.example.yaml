@@ -144,8 +144,10 @@ connections:
     env: {BIGQUERY_PROJECT: "${BIGQUERY_PROJECT}", BIGQUERY_READONLY: "true",
           BIGQUERY_MAX_QUERY_RESULT_ROWS: "1000", BIGQUERY_MAXIMUM_BYTES_BILLED: "10737418240"}
     dialect: bigquery
+    default_catalog: "${BIGQUERY_PROJECT}"   # tables in your own project are named dataset.table
     # Datasets to read (comma-separated). Default: Google's public GA4 sample shop (real,
     # obfuscated). Queries are billed to BIGQUERY_PROJECT; the sandbox's free tier covers it.
+    # To map it, create the view in docs/DATASETS.md and set BIGQUERY_DATASETS=<project>.agentact
     schemas: ["${BIGQUERY_DATASETS:-bigquery-public-data.ga4_obfuscated_sample_ecommerce}"]
   snowflake:
     <<: *toolbox

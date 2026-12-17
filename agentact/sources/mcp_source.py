@@ -141,7 +141,7 @@ class MCPSource:
             rows = mcp_results.rows(await self._payload(s, self.tools["query"],
                                                         self._query_args(guard_sql(sql, self.dialect))))
         self.last_schema_rows = len(rows)
-        return catalog.tables_from_catalog(rows, self.dialect)[:200]
+        return catalog.tables_from_catalog(rows, self.dialect, self.cfg.get("default_catalog") or None)[:200]
 
     async def _schema_from_tools(self) -> list[dict]:
         async with self._session() as s:

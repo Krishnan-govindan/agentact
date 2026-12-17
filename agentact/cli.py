@@ -146,6 +146,28 @@ def cmd_connections(_a) -> None:
         print(f"{c['name']:22} {c['type']:7} {state:40} {c['description']}")
 
 
+def cmd_load_public(a) -> None:
+    import os
+    from datetime import datetime
+
+    from . import datasets
+
+    _load_env()
+    ro = None
+    if a.readonly_user:
+        pw = os.environ.get(a.readonly_password_env, "")
+        if not pw:
+            sys.exit(f"Set {a.readonly_password_env} (12+ letters and digits, mixed case) for the read-only user.")
+        ro = (a.readonly_user, pw)
+    end = datetime.fromisoformat(a.end) if a.end else None
+    try:
+        for line in datasets.load(a.dataset, a.into, cache_dir=Path(a.cache_dir), source=a.source, end=end,
+                                  readonly=ro):
+            print(line)
+    except Exception as exc:  # one clear line, not a traceback: the usual causes are URLs and passwords
+        sys.exit(f"load-public failed: {type(exc).__name__}: {exc}")
+
+
 def cmd_doctor(a) -> None:
     import asyncio
 
@@ -224,6 +246,18 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("sample-db", help="load the SYNTHETIC multi-channel ads DB into $ADS_DB_URL").set_defaults(fn=cmd_sample_db)
     sub.add_parser("connections", help="list connections from config/connections.yaml").set_defaults(fn=cmd_connections)
+    s = sub.add_parser("load-public", help="load a public dataset (criteo) into one or more databases")
+    s.add_argument("dataset", choices=["criteo"])
+    s.add_argument("--into", action="append", required=True, metavar="URL",
+                   help="duckdb:///abs.duckdb, sqlite:///abs.sqlite, postgres://, mysql://, mariadb://, "
+                        "clickhouse://, sqlserver:// (repeat for several; ?password_env=VAR for passwords)")
+    s.add_argument("--readonly-user", help="also create this read-only user (SELECT on the data only)")
+    s.add_argument("--readonly-password-env", default="AGENTACT_RO_PASSWORD",
+                   help="env var holding the read-only user's password")
+    s.add_argument("--cache-dir", default=str(ROOT / "data" / "raw"), help="where the download is kept")
+    s.add_argument("--source", help="an already downloaded criteo_attribution_dataset.tsv.gz")
+    s.add_argument("--end", help="UTC hour the 30 days end at (default: the hour before now)")
+    s.set_defaults(fn=cmd_load_public)
     s = sub.add_parser("doctor", help="check a connection end to end (or 'all' ready ones) and say how to fix it")
     s.add_argument("name")
     s.set_defaults(fn=cmd_doctor)
@@ -233,7 +267,7 @@ def main(argv: list[str] | None = None) -> None:
     s.set_defaults(fn=cmd_connect_test)
 
     args = p.parse_args(argv)
-    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor") and _server_running():
+    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor", "load-public") and _server_running():
         sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
                  "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)

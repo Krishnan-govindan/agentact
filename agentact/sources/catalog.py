@@ -126,20 +126,22 @@ def catalog_sql(dialect: str, schemas: list[str] | None = None, kind: str | None
     return _info_schema("generic", schemas, catalog_col=False)
 
 
-def tables_from_catalog(rows: list[dict], dialect: str) -> list[dict]:
+def tables_from_catalog(rows: list[dict], dialect: str, default_catalog: str | None = None) -> list[dict]:
     """[{table, columns: [{name, type}]}] from catalog rows.
 
     Table names are qualified the way queries must write them: schema.table, plus the
-    catalog for BigQuery (project.dataset.table) and when a DuckDB/MotherDuck
-    connection spans several databases. BigQuery date shards (events_20210101, ...)
-    collapse into one wildcard table (events_*), which BigQuery can query directly.
+    catalog for BigQuery (project.dataset.table, except in the connection's own
+    default_catalog project) and when a DuckDB/MotherDuck connection spans several
+    databases. BigQuery date shards (events_20210101, ...) collapse into one wildcard
+    table (events_*), which BigQuery can query directly.
     """
     rows = [{str(k).lower(): v for k, v in r.items()} for r in rows]
     catalogs = {r.get("tcatalog") for r in rows if r.get("tcatalog")}
     with_catalog = dialect == "bigquery" or len(catalogs) > 1
     tables: "OrderedDict[str, list]" = OrderedDict()
     for r in rows:
-        parts = [r.get("tcatalog") if with_catalog else None, r.get("tschema"), r.get("tname")]
+        cat = r.get("tcatalog") if with_catalog and r.get("tcatalog") != default_catalog else None
+        parts = [cat, r.get("tschema"), r.get("tname")]
         name = ".".join(str(p) for p in parts if p not in (None, ""))
         if not r.get("tname") or not r.get("cname"):
             continue

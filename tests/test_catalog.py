@@ -73,3 +73,10 @@ def test_catalog_sql_runs_on_sqlite_and_duckdb(tmp_path):
     t = tables_from_catalog(_schema_rows(duck.execute(catalog_sql("duckdb"))), "duckdb")
     assert t == [{"table": "ads.ad_stats", "columns": [{"name": "hour", "type": "TIMESTAMP"},
                                                        {"name": "spend", "type": "DOUBLE"}]}]
+
+
+def test_bigquery_own_project_tables_are_dataset_dot_table():
+    rows = [{"tcatalog": "my-proj", "tschema": "agentact", "tname": "ga4_hourly", "cname": "spend", "ctype": "FLOAT64"},
+            {"tcatalog": "bigquery-public-data", "tschema": "ga4", "tname": "users", "cname": "id", "ctype": "INT64"}]
+    assert [t["table"] for t in tables_from_catalog(rows, "bigquery", "my-proj")] == [
+        "agentact.ga4_hourly", "bigquery-public-data.ga4.users"]
