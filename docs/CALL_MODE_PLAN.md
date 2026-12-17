@@ -181,30 +181,76 @@ every tested dialect; an eval case goes in `evals/cases.yaml`.
 **Checked:** `data/sample_call.txt` (13 lines) with the real LLM built 4 charts
 on D-1, one of them a placeholder for "qualified leads", refined the first
 chart, kept the guest's "conversions means qualified leads" as a proposal, and
-left "just pause it" for the owner. It took 59 s, about 8 s a chart: most of
-that is memory writes and recalls per chart. Phase K's ~5 s target needs that
-path to be faster (for example, cache the semantics between passes and save
-charts in the background).
+left "just pause it" for the owner. It took 59 s, about 8 s a chart, nearly all
+of it memory writes (about 7 s a record) and recalls (about 0.5 s, twice a
+chart). Phase K fixed that path: the same transcript now takes about 16 s.
 
-## Phase K: live mic and meeting-tab audio
+## Phase K: live mic and meeting-tab audio (built)
 
-- The browser records 8 s chunks with a 1 s overlap; `/transcribe` turns each
-  into text; the client trims the repeated words at the overlap and posts to
-  the call.
-- Tab audio has no speaker labels, so it counts as a guest unless the owner
-  marks the call as internal.
-- Latency budget from the end of a sentence to a tile:
+- **Fast semantics** (`connect.py`). The process keeps the semantics it
+  recalled plus every record it has written since, and recalls again after
+  5 minutes or after load-memory. One process owns `./.cognee` and every
+  semantics write goes through `connect._save`, so the copy can't go stale.
+  Call charts, call-only metrics and CALL records are written to Cognee in
+  the background, one at a time, in order. A chart shows as soon as it is
+  understood, a failed write is retried once and then reported on the
+  timeline, and shutdown waits up to 30 s for writes still queued. Owner
+  charts and global definitions are still written in line. A per-chart write
+  went from about 8 s to under 0.1 s, and the event loop stays responsive
+  during writes.
+- **Audio in** (`POST /calls/{id}/audio`, admin only). Body: one audio chunk
+  (webm, ogg, mp4, wav). `source=mic` is the person in `speaker` (default the
+  host); `source=tab` is "Meeting audio", which has no names and so gets the
+  preset's role for everyone else (guest, or analyst on an internal call).
+  The chunk is transcribed at once (`gpt-4o-mini-transcribe`, prompted with
+  the metric names, short and long, and the previous chunk's last words) and
+  returned. The Listener handles it in the background. Near-silence filler
+  ("Thank you.") is dropped, and there are at most 40 chunks a minute per
+  call.
+- **Chunks cut at pauses** (Calls tab, "Listen live"). Not fixed 8 s chunks:
+  an AudioWorklet measures the level, and that keeps running while the page
+  is a background tab. A piece is sent 0.7 s after someone stops talking.
+  Silence is never sent. Speech with no pause is cut at 12 s, and the next
+  piece starts 0.8 s early with `overlap=1`; the server drops the repeated
+  words, allowing up to 3 mismatched words at the start (one piece heard
+  "2%", the next "percent"). The mic and the meeting tab (Chrome or Edge,
+  with "Share tab audio" on) can run together: the host on the mic, everyone
+  else on the tab.
+- **Timing on the feed.** A live request records how many seconds after its
+  audio arrived the chart was done, and how much of that was the Listener's
+  LLM call.
+- **Changing metrics.** `add_metrics` / `remove_metrics` on a refine merge
+  with the chart's metrics, for Intake and the Listener. Before this, "add CTR
+  to it" replaced them. The Listener makes one chart per breakdown ("by
+  channel and by campaign").
 
-  | Step | Target |
-  |---|---|
-  | Chunk closes | ≤ 8 s (shorter chunks if needed) |
-  | Transcription | ~1 s |
-  | Prefilter + Listener LLM | ~1.5 s |
-  | Resolve + SQL | < 0.2 s |
-  | SSE + render | < 0.3 s |
+Latency from the end of a sentence to the tile, measured:
 
-**Check:** speaking the sample sentence into the mic adds the tile within about
-5 s of the chunk closing; small talk costs no LLM call.
+| Step | Target | Measured |
+|---|---|---|
+| Piece closes after the pause | ≤ 8 s | 0.7 s |
+| Transcription | ~1 s | 0.5–1.6 s |
+| Prefilter + Listener LLM | ~1.5 s | 1.8–2.6 s typical |
+| Resolve, SQL, save | < 0.2 s | ~0.1 s |
+| SSE + render | < 0.3 s | ~0.5 s (a 0.4 s debounce) |
+
+**Checked** on a scratch copy with the real Cognee, transcription and LLM:
+- **Sent as audio.** The post's sentence, spoken by macOS `say`, made the
+  flagged chart 2.6–3.4 s after the chunk was sent (5 tries, median 3.1 s).
+  One earlier try took 8.1 s, most likely a slow LLM response.
+- **In the browser.** The page's own chunker, fed through a synthetic stream,
+  sent the sentence as one piece 0.65 s after it ended, and the chart was on
+  screen 3.5 s after it ended.
+- **Small talk** cost no LLM call.
+- **After a restart**, a call's charts came back from Cognee.
+- **16 s of speech with no pause** was cut at 12 s with an overlap. It made
+  separate charts by channel and by campaign, which took 8.5 s, 7.8 s of it
+  the LLM writing four requests. Here the trim couldn't help: the first piece
+  heard the cut-off "and also" as "in all". The Listener still read the
+  request correctly.
+
+**Not built yet:** speaker names inside one mic or tab stream (Phase L), and a
+per-call link token.
 
 ## Phase L: meeting bot and speaker names
 

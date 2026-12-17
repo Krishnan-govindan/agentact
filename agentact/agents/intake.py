@@ -22,7 +22,7 @@ Classify the owner's message and parse it. Reply with JSON only:
  "view": {{"title": null, "metrics": ["spend", "conversions"], "by": "channel", "window_hours": 720,
           "chart": "bar|line|table|kpi" | null, "filters": {{"channel": null, "objective": null, "campaign_id": null}},
           "flag": {{"metric": null, "op": "<", "threshold": 2, "threshold_unit": "percent"}} | null,
-          "compare": "previous_period" | null}} | null,
+          "compare": "previous_period" | null, "add_metrics": null, "remove_metrics": null}} | null,
  "view_id": "V-n" | null,
  "connection": "name" | null,
  "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false, "synonyms": []}} | null,
@@ -66,7 +66,8 @@ Rules:
   view.chart only if the owner named a chart type; title null unless they named the chart.
 - refine_view: the owner changes a chart they just asked for ("actually make that 60 days", "add CTR to it",
   "flag it under 3% instead", "split it by campaign"). Fill view with ONLY the fields that change; view_id only
-  if the owner said a chart id like V-2, else null (the newest chart is changed).
+  if the owner said a chart id like V-2, else null (the newest chart is changed). To add or remove metrics
+  ("add CTR to it", "drop spend") use view.add_metrics / view.remove_metrics; view.metrics replaces them all.
 - Thresholds (orders and flags): threshold is the number exactly as said ("2%" -> 2, "$40" -> 40) and
   threshold_unit says how it was said: percent, currency or number. Code converts it.
 - map_column: the owner says which column holds something, e.g. "conversions are the purchases column".

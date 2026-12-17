@@ -100,7 +100,13 @@ call's dashboard chart by chart, showing who asked for each. Roles come from the
 speaker label: anyone can ask for a chart; an analyst's metric definitions apply
 to that call only; a guest's are kept as proposals; nothing is paused or changed
 from a call. Transcripts stay in `data/calls/` on the server, never in memory.
-Live audio and meeting bots are next ([docs/CALL_MODE_PLAN.md](docs/CALL_MODE_PLAN.md)).
+
+**Listen live:** on a live call, "Listen to my mic" (you, or whoever you pick)
+and "Listen to the meeting tab" (Chrome or Edge, with "Share tab audio" on) send
+what is said at each pause, and the chart appears about 3–4 s after the
+sentence ends. Each request in the feed shows how many seconds that took.
+Meeting bots with speaker names are next
+([docs/CALL_MODE_PLAN.md](docs/CALL_MODE_PLAN.md)).
 
 ## How it works
 

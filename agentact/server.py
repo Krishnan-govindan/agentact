@@ -189,6 +189,11 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from . import connect
+
+        left = await connect.flush(30)  # call charts still being written to Cognee
+        if left:
+            bus.emit("system", "memory write FAILED", f"{left} chart record(s) were not written before shutdown")
         for t in tasks:
             t.cancel()
         _release_lock()
@@ -384,6 +389,9 @@ async def load_memory(only: str | None = None):
 
     async def job():
         out = await seed_memory.load_all(names)
+        from . import connect
+
+        connect.invalidate()  # semantics were reloaded: recall them again
         bus.emit("memory", "load-memory done", json.dumps(out["seconds"]))
         await refresh_panel()
 
@@ -545,7 +553,7 @@ async def calls_new(body: CallIn):
            "dashboard": state["dashboard"], "status": "live", "effective_from": state["created"]}
     record = (f"CALL {state['id']} · {calls.PRESETS[state['preset']]['label']} · {state['title']}\n"
               f"Host: {state['host']} (owner). Its charts are on dashboard {state['dashboard']}.\nJSON: {json.dumps(rec)}")
-    asyncio.get_running_loop().create_task(connect._save(record, state["id"], quiet=True))
+    await connect._save(record, state["id"], quiet=True, background=True)
     bus.emit("listener", "call started", f"{state['id']} ({state['preset']}) -> dashboard {state['dashboard']}",
              call=state["id"])
     return listener.summary(state)
@@ -601,6 +609,63 @@ async def calls_transcript(cid: str, body: TranscriptIn):
     return {"accepted": len(lines), "speakers": sorted({ln["speaker"] for ln in lines})}
 
 
+@app.post("/calls/{cid}/audio")
+async def calls_audio(cid: str, request: Request, source: str = "mic", speaker: str | None = None,
+                      overlap: int = 0):
+    """Live audio: one short chunk from the browser (the mic, or the meeting tab's sound).
+    Transcribed now and returned; the Listener handles the words in the background, in order.
+    source=mic is the person named in `speaker` (default the host); source=tab has no names,
+    so it gets the preset's role for everyone else. overlap=1: this chunk starts a moment
+    before the previous one ended, so the repeated words are trimmed."""
+    import time
+
+    from . import calls, connect, semantic as sem
+    from .agents import listener
+
+    state = _call_or_404(cid)
+    if state["status"] != "live":
+        raise HTTPException(409, "this call has ended")
+    if source not in calls.AUDIO_SOURCES:
+        raise HTTPException(400, f"source must be one of {', '.join(calls.AUDIO_SOURCES)}")
+    ctype = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip().lower()
+    ext = _AUDIO_EXT.get(ctype)
+    if not ext:
+        raise HTTPException(415, f"unsupported audio type {ctype}")
+    data = await request.body()
+    if len(data) < 200:
+        raise HTTPException(400, "no audio")
+    if len(data) > 3_000_000:
+        raise HTTPException(413, "chunk too long (send about 15 s at most)")
+    at = time.time()
+    if calls.audio_rate_limited(cid, at):
+        raise HTTPException(429, f"more than {calls.AUDIO_PER_MINUTE} chunks a minute on this call")
+    name = calls.clean_name(speaker) if speaker else (calls.AUDIO_SOURCES[source] or state["host"])
+    _, parsed = await connect.current()
+    terms = ", ".join(dict.fromkeys(t for m in connect.metrics_for(parsed, state["dashboard"]).values()
+                                    for t in (sem.short_name(m), m.label) if t))[:400]  # "CPA" as said, and its label
+    tail = calls.heard_tail(cid, source)
+    prompt = f"A meeting about ad performance. Terms: {terms}." + (f" {tail}" if tail else "")
+    try:
+        text = await asyncio.to_thread(llm.transcribe, data, f"chunk.{ext}", prompt)
+    except llm.LLMError as exc:
+        bus.emit("listener", "transcription failed", f"{cid}: {str(exc)[:160]}", call=cid)
+        raise HTTPException(502, f"transcription failed: {exc}")
+    took = round(time.time() - at, 2)
+    text = calls.clean_heard(text)
+    if text and overlap:
+        text = calls.trim_overlap(tail, text)
+    calls.set_tail(cid, source, text)
+    if text:
+        async def job():
+            try:
+                await listener.hear(cid, [{"speaker": name, "text": text, "at": at}])
+            except Exception as exc:
+                bus.emit("listener", "failed", f"{cid}: {type(exc).__name__}: {str(exc)[:160]}", call=cid)
+
+        asyncio.get_running_loop().create_task(job())
+    return {"text": text, "speaker": name, "source": source, "transcribe_s": took}
+
+
 @app.post("/calls/{cid}/end")
 async def calls_end(cid: str):
     from . import calls, connect
@@ -615,7 +680,7 @@ async def calls_end(cid: str):
               f"{sum(1 for a in asks if a.get('outcome') == 'proposal')} proposal(s) and "
               f"{sum(1 for a in asks if a.get('outcome') == 'for_owner')} request(s) left for the owner.\n"
               f"JSON: {json.dumps(rec)}")
-    asyncio.get_running_loop().create_task(connect._save(record, cid, quiet=True))
+    await connect._save(record, cid, quiet=True, background=True)
     bus.emit("listener", "call ended", f"{cid}: {len(asks)} request(s) handled", call=cid)
     return listener.summary(state)
 

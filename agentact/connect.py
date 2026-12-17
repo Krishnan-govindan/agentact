@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime, timezone
 
 from . import bus, memory, semantic as sem, sources
@@ -23,26 +24,122 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+# Semantics are read for every chart, check and tick. Recalling them from Cognee takes about
+# 0.5 s and writing one record about 7 s, too slow for a live call. So this process keeps the
+# records it recalled plus every record it has written since (one process owns ./.cognee, and
+# every semantics write goes through _save), and recalls again after CACHE_TTL or invalidate().
+# Records still always go to Cognee: in line, or for call records in the background, one at a
+# time, so a chart shows on the call as soon as it is understood.
+CACHE_TTL = 300.0
+RETRY_DELAY = 2.0  # seconds before the one retry of a background write
+_CACHE: dict = {"texts": None, "at": 0.0}
+_LOCAL: list[dict] = []  # {"text", "id", "written": monotonic time the write finished, or None}
+_REFRESH = asyncio.Lock()
+_WRITER: dict = {"queue": None, "task": None, "loop": None}
+
+
+def invalidate() -> None:
+    """Recall semantics from Cognee again on the next read (after load-memory reloads them)."""
+    _CACHE.update(texts=None, at=0.0)
+
+
+async def _texts() -> list[str]:
+    if _CACHE["texts"] is None or time.monotonic() - _CACHE["at"] > CACHE_TTL:
+        async with _REFRESH:
+            if _CACHE["texts"] is None or time.monotonic() - _CACHE["at"] > CACHE_TTL:
+                started = time.monotonic()
+                items = await memory.recall_items("connection in use, table mappings and metric definitions",
+                                                  ["semantics"], top_k=200)
+                texts = [i.text for i in items]
+                # Never keep an empty answer: a fresh install or a failed recall is asked again next time.
+                _CACHE.update(texts=texts or None, at=time.monotonic())
+                # Records written before this recall started are in its answer now.
+                _LOCAL[:] = [r for r in _LOCAL if not r["written"] or r["written"] >= started]
+                return texts + [r["text"] for r in _LOCAL]
+    return _CACHE["texts"] + [r["text"] for r in _LOCAL]
+
+
+def pending_writes() -> int:
+    return sum(1 for r in _LOCAL if r["written"] is None)
+
+
 async def current() -> tuple[str, dict]:
-    """(connection in use, parsed semantics) recalled from Cognee at runtime."""
-    items = await memory.recall_items("connection in use, table mappings and metric definitions",
-                                      ["semantics"], top_k=200)
-    parsed = sem.parse(i.text for i in items)
+    """(connection in use, parsed semantics): recalled from Cognee at runtime, kept in this
+    process between recalls, plus this process's own writes (see _texts)."""
+    texts = await _texts()
+    parsed = sem.parse(texts)
     metrics = sem.parse(sem.default_metric_records())["metrics"]
     metrics.update(parsed["metrics"])
     parsed["metrics"] = metrics
     parsed["mappings"].setdefault("demo", sem.DEMO_MAPPING)
-    every = sem.parse_views((i.text for i in items), include_retired=True)
+    every = sem.parse_views(texts, include_retired=True)
     parsed["view_ids"] = list(every)  # new ids never reuse a removed chart's id
     parsed["views"] = {k: v for k, v in every.items() if v.status != "retired"}
     return parsed["source"] or "demo", parsed
 
 
-async def _save(record: str, rec_id: str, quiet: bool = False) -> None:
-    """quiet: keep the record text off the timeline (call records hold what people said)."""
-    await memory.remember_text(record, "semantics", self_improvement=False)
-    bus.emit("intake", "saved to memory", f"{rec_id} -> semantics", dataset="semantics",
-             **({} if quiet else {"record": record}))
+async def _save(record: str, rec_id: str, quiet: bool = False, background: bool = False) -> None:
+    """Write one semantics record to Cognee. Readers see it at once (it joins the kept records).
+    quiet: keep the record text off the timeline (call records hold what people said).
+    background: queue the Cognee write instead of waiting about 7 s for it (call records)."""
+    entry = {"text": record, "id": rec_id, "written": None}
+    _LOCAL.append(entry)
+    if background:
+        _queue().put_nowait((entry, quiet))
+        return
+    try:
+        await _write(entry, quiet)
+    except Exception:
+        _LOCAL.remove(entry)
+        raise
+
+
+async def _write(entry: dict, quiet: bool) -> None:
+    await memory.remember_text(entry["text"], "semantics", self_improvement=False)
+    entry["written"] = time.monotonic()
+    bus.emit("intake", "saved to memory", f"{entry['id']} -> semantics", dataset="semantics",
+             **({} if quiet else {"record": entry["text"]}))
+
+
+def _queue() -> asyncio.Queue:
+    loop = asyncio.get_running_loop()
+    if _WRITER["loop"] is not loop:
+        _WRITER.update(queue=asyncio.Queue(), loop=loop, task=None)
+    if _WRITER["task"] is None or _WRITER["task"].done():
+        _WRITER["task"] = loop.create_task(_writer(_WRITER["queue"]))
+    return _WRITER["queue"]
+
+
+async def _writer(q: asyncio.Queue) -> None:
+    """Background Cognee writes, one at a time, in order; one retry, then the timeline says so."""
+    while True:
+        entry, quiet = await q.get()
+        try:
+            for attempt in (1, 2):
+                try:
+                    await _write(entry, quiet)
+                    break
+                except Exception as exc:
+                    if attempt == 2:
+                        if entry in _LOCAL:
+                            _LOCAL.remove(entry)
+                        bus.emit("intake", "memory write FAILED",
+                                 f"{entry['id']} was not saved to Cognee ({str(exc)[:160]}); say it again")
+                    else:
+                        await asyncio.sleep(RETRY_DELAY)
+        finally:
+            q.task_done()
+
+
+async def flush(timeout: float = 60.0) -> int:
+    """Wait for queued background writes (at shutdown). Returns how many were still pending."""
+    q = _WRITER["queue"]
+    if q is not None and _WRITER["loop"] is asyncio.get_running_loop():
+        try:
+            await asyncio.wait_for(q.join(), timeout)
+        except asyncio.TimeoutError:
+            pass
+    return pending_writes()
 
 
 def metrics_for(parsed: dict, dashboard: str | None = None) -> dict:
@@ -163,7 +260,7 @@ async def _define_view(spec, words, view_id, refine, dashboard, said_by, quote, 
     if said_by:
         v.said_by, v.quote = said_by[:60], (quote or words)[:300]
     v.effective_from = _now()
-    await _save(sem.render_view(v, words, metrics), v.id, quiet=bool(v.dashboard))
+    await _save(sem.render_view(v, words, metrics), v.id, quiet=bool(v.dashboard), background=bool(v.dashboard))
     result.update(outcome="updated" if base else "added", view_id=v.id)
     reply = (f"{'Updated' if base else 'Added'} the chart '{v.title}' ({v.id}): "
              f"{sem.describe_view(v, metrics)}.")
@@ -271,7 +368,7 @@ async def define_metric(mid: str, expr: str, label: str = "", undefined_breaches
     mt = sem.Metric(id=mid, expr=expr, label=label or (prev.label if prev else mid.replace("_", " ").capitalize()),
                     undefined_breaches=undefined_breaches, unit=unit, better=prev.better if prev else None,
                     synonyms=syn, scope=scope, version=(prev.version + 1) if prev else 1, effective_from=_now())
-    await _save(sem.render_metric(mt, words, said_by), f"METRIC {mid}", quiet=bool(scope))
+    await _save(sem.render_metric(mt, words, said_by), f"METRIC {mid}", quiet=bool(scope), background=bool(scope))
     if scope:
         reply = (f"Defined {sem.short_name(mt)} as {expr} ({unit}) for {scope.split(':', 1)[1]} only. "
                  "The owner's standing orders and other calls keep the global definition.")

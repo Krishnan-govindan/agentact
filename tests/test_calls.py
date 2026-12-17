@@ -47,7 +47,7 @@ def demo(monkeypatch):
         parsed["views"] = {k: v for k, v in every.items() if v.status != "retired"}
         return "demo", parsed
 
-    async def save(record, rec_id, quiet=False):
+    async def save(record, rec_id, quiet=False, background=False):
         SAVED.append(record)
 
     async def fake_extract(new, context, charts, metrics):
@@ -200,3 +200,14 @@ def test_calls_are_admin_only_in_public_demo():
         assert c.get("/views").status_code == 200  # the demo dashboard stays public
     finally:
         s.agentact_admin_token, s.agentact_public_demo = "", False
+
+
+def test_live_lines_report_how_long_the_chart_took():
+    import time
+    st = calls.new_call("Live", "client", "Alex")
+    run(listener.hear(st["id"], [{"speaker": "Dana", "text": "Show spend and conversions by channel, last 30 days. "
+                                  "Flag anything under 2%.", "at": time.time() - 1.5}]))
+    [item] = [f for f in calls.get(st["id"])["feed"] if f.get("view_id")]
+    assert item["outcome"] == "added" and 1.5 <= item["seconds"] < 10
+    run(listener.hear(st["id"], [{"speaker": "Sam", "text": "pull up ROAS by campaign for the last week"}]))
+    assert "seconds" not in calls.get(st["id"])["feed"][-1]  # a pasted line has no audio time

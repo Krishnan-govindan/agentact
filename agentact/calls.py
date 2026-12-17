@@ -177,3 +177,62 @@ def parse_transcript(text: str) -> list[dict]:
         else:
             out.append({"speaker": "Unknown", "text": line})
     return [u for u in out if u["text"]]
+
+
+# ---- live audio: the browser sends short chunks; these keep them in one clean transcript ------
+
+AUDIO_SOURCES = {"mic": None, "tab": "Meeting audio"}  # tab audio has no names: the preset's default role
+AUDIO_PER_MINUTE = 40  # chunks per call per minute (two sources cutting at every pause stay well under)
+_TAILS: dict[tuple[str, str], str] = {}
+_AUDIO_HITS: dict[str, list[float]] = {}
+_FILLER = {"", "you", "thank you", "thanks", "thanks for watching", "bye", "okay", "ok", "um", "uh", "hmm", "mm"}
+_WORD = re.compile(r"[a-z0-9%$.']+")
+
+
+def _norm_words(text: str) -> list[str]:
+    return [w.strip(".'") for w in _WORD.findall(text.lower()) if w.strip(".'")]
+
+
+def audio_rate_limited(cid: str, now: float) -> bool:
+    hits = [t for t in _AUDIO_HITS.get(cid, []) if now - t < 60]
+    limited = len(hits) >= AUDIO_PER_MINUTE
+    _AUDIO_HITS[cid] = hits if limited else hits + [now]
+    return limited
+
+
+def clean_heard(text: str) -> str:
+    """What transcription returned, minus the filler it invents for near-silence ("Thank you.")."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
+    return "" if " ".join(_norm_words(text)) in _FILLER else text
+
+
+def trim_overlap(prev: str, text: str, max_words: int = 12) -> str:
+    """Drop the words at the start of `text` that repeat the end of `prev`: when a chunk is cut
+    mid-speech, the browser starts the next one a moment early, so both hold those words."""
+    a, toks = _norm_words(prev)[-max_words:], text.split()
+    b = [_norm_words(t) for t in toks]
+    flat = [w for ws in b for w in ws]
+    best, cut = 0, 0
+    # The repeat may start up to 3 words in: the cut can split a word, and one piece may say "2%"
+    # where the other heard "percent". Skipping words needs a longer match, so real speech stays.
+    for skip in range(0, 4):
+        for k in range(min(len(a), len(flat) - skip), 0 if skip == 0 else 1, -1):
+            if k > best and a[-k:] == flat[skip:skip + k]:
+                best, cut = k, skip + k
+                break
+    if not best:
+        return text
+    used, i = 0, 0
+    while i < len(toks) and used < cut:  # map matched words back to the original tokens
+        used += len(b[i])
+        i += 1
+    return " ".join(toks[i:]).lstrip(",.;:- ").strip()
+
+
+def heard_tail(cid: str, source: str) -> str:
+    return _TAILS.get((cid, source), "")
+
+
+def set_tail(cid: str, source: str, text: str) -> None:
+    if text:
+        _TAILS[(cid, source)] = " ".join(text.split()[-30:])

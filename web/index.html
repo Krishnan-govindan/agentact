@@ -136,6 +136,11 @@
   .vquote { font-size: 12px; color: var(--muted); font-style: italic; margin: 2px 0 6px; }
   .callgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
   .callbar { gap: 8px; align-items: center; margin-bottom: 8px; } .callnew { margin: 0 0 10px; }
+  .livebar { gap: 8px; align-items: center; flex-wrap: wrap; } .livelab { font-size: 12px; color: var(--muted); }
+  .livebar button.on { background: var(--red-bg); color: var(--red); }
+  .livestat { font-size: 12px; color: var(--muted); margin: 6px 0 4px; min-height: 1em; }
+  .livestat div { margin: 2px 0; } .livedot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--glass2); margin-right: 6px; vertical-align: middle; } .livedot.on { background: var(--red); }
   #callText { width: 100%; box-sizing: border-box; }
   .cfeed { padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,.18); border: 1px solid var(--line); margin-bottom: 6px; font-size: 12px; }
   .cfeed small { color: var(--muted); } .creply { margin-top: 3px; }
@@ -315,6 +320,13 @@
               <div class="row" style="margin-top:6px"><input id="callPerson" placeholder="Name" maxlength="60">
                 <select id="callRole"><option>guest</option><option>analyst</option><option>owner</option></select>
                 <button id="callAddPerson">Add</button></div>
+              <h3 class="semh">Listen live <small>the mic, the meeting tab's sound, or both; sent at each pause</small></h3>
+              <div class="row livebar">
+                <button id="liveMic">Listen to my mic</button>
+                <label class="livelab">as <select id="liveAs" title="Whose voice the mic picks up"></select></label>
+                <button id="liveTab">Listen to the meeting tab</button>
+              </div>
+              <div id="liveStatus" class="livestat"></div>
               <h3 class="semh">Transcript <small>paste, or upload .txt, .vtt or .srt</small></h3>
               <textarea id="callText" rows="7" placeholder="Dana: Show spend and conversions by channel, last 30 days. Flag anything under 2%."></textarea>
               <div class="row"><input type="file" id="callFile" accept=".txt,.vtt,.srt,text/plain,text/vtt">
@@ -894,7 +906,8 @@ function feedHTML(f) {
   const [label, cls] = CALL_OUT[f.outcome] || [f.outcome || f.type, "mute"];
   const who = f.speaker ? `${esc(f.speaker)} (${esc(f.role)})` : "";
   return `<div class="cfeed"><div><b class="co-${cls}">${esc(label)}</b>${f.view_id ? ` <span class="vchip">${esc(f.view_id)}</span>` : ""}` +
-    ` <small>${who} · ${esc(f.type)} · ${esc(String(f.ts || "").slice(11, 19))}</small></div>` +
+    ` <small>${who} · ${esc(f.type)} · ${esc(String(f.ts || "").slice(11, 19))}` +
+    `${f.seconds != null ? ` · ${esc(String(f.seconds))} s after it was heard` : ""}</small></div>` +
     (f.quote ? `<div class="vquote">“${esc(f.quote)}”</div>` : "") + (f.reply ? `<div class="creply">${esc(f.reply)}</div>` : "") + `</div>`;
 }
 async function loadCalls(select) {
@@ -916,6 +929,11 @@ async function loadCall() {
   $("callBadge").textContent = !live ? "ended" : c.busy ? "● Building live" : "● Live";
   $("callBadge").className = "vchip" + (c.busy ? " flag" : "");
   $("callEnd").disabled = !live; $("callSend").disabled = !live;
+  $("liveMic").disabled = $("liveTab").disabled = !live || !navigator.mediaDevices || !window.MediaRecorder;
+  if (!live) liveStopAll();
+  const asNow = $("liveAs").value;
+  $("liveAs").innerHTML = Object.entries(c.participants).map(([n, r]) => `<option value="${esc(n)}">${esc(n)} (${esc(r)})</option>`).join("");
+  $("liveAs").value = Object.keys(c.participants).includes(asNow) ? asNow : c.host;
   $("callDash").textContent = `${c.dashboard} · ${c.preset_label} · ${c.lines} line(s) heard`;
   $("callPeople").innerHTML = Object.entries(c.participants).map(([n, r]) => `<span class="vchip">${esc(n)} · ${esc(r)}</span>`).join(" ") +
     ` <span class="vchip">everyone else · ${c.preset === "internal" ? "analyst" : "guest"}</span>`;
@@ -930,7 +948,7 @@ function callEvent(ev) {
   if (ev.agent !== "listener" || $("tab-calls").hidden || !callId || (ev.data && ev.data.call && ev.data.call !== callId)) return;
   clearTimeout(callDeb); callDeb = setTimeout(loadCall, 400);
 }
-$("callSel").onchange = () => { callId = $("callSel").value || null; loadCall(); };
+$("callSel").onchange = () => { liveStopAll(); callId = $("callSel").value || null; loadCall(); };
 $("callNew").onclick = async () => {
   try {
     const c = await api("/calls", {title: $("callTitle").value.trim() || "Call", preset: $("callPreset").value,
@@ -965,6 +983,122 @@ $("callEnd").onclick = async () => {
   if (!callId) return;
   try { await api(`/calls/${callId}/end`, {}); loadCalls(callId); } catch (e) { toast("guard", "Couldn't end the call", e.message); }
 };
+// ---- live audio: record the mic and/or the meeting tab, cut a piece at each pause, send it ----
+// The sound level comes from an AudioWorklet, which keeps running while this tab is in the
+// background (the meeting is usually the tab in front). A piece is sent when someone has spoken
+// and then paused; silence is never sent. Speech with no pause is cut at LIVE_MAX, and the next
+// piece starts LIVE_OVERLAP early so no word is lost (the server trims the repeat).
+const LIVE = {mic: null, tab: null};
+const LIVE_MAX = 12000, LIVE_OVERLAP = 800, LIVE_PAUSE = 700, LIVE_MIN_VOICE = 300, LIVE_IDLE = 10000;
+const LIVE_WORKLET = `class Lvl extends AudioWorkletProcessor {
+  constructor() { super(); this.n = 0; this.s = 0; }
+  process(inputs) { const ch = inputs[0] && inputs[0][0];
+    if (ch) { for (let i = 0; i < ch.length; i++) this.s += ch[i] * ch[i]; this.n += ch.length;
+      if (this.n >= sampleRate / 20) { this.port.postMessage([Math.sqrt(this.s / this.n), this.n / sampleRate * 1000]); this.n = 0; this.s = 0; } }
+    return true; } }
+registerProcessor("lvl", Lvl);`;
+const LIVE_NAME = {mic: "Mic", tab: "Meeting tab"};
+function liveShow() {
+  $("liveMic").textContent = LIVE.mic ? "Stop the mic" : "Listen to my mic";
+  $("liveTab").textContent = LIVE.tab ? "Stop the meeting tab" : "Listen to the meeting tab";
+  $("liveMic").classList.toggle("on", !!LIVE.mic); $("liveTab").classList.toggle("on", !!LIVE.tab);
+  $("liveStatus").innerHTML = ["mic", "tab"].filter(k => LIVE[k] || LIVE["note_" + k]).map(k => {
+    const L = LIVE[k];
+    const who = k === "mic" ? ` (as ${esc($("liveAs").value || "host")})` : " (everyone on the meeting tab)";
+    return `<div><span class="livedot${L && L.voice ? " on" : ""}" id="livedot-${k}"></span><b>${LIVE_NAME[k]}</b>${L ? who : ""}: ` +
+      `${esc(LIVE["note_" + k] || "listening")}${L ? ` · ${L.sent} piece(s) sent` : ""}</div>`;
+  }).join("");
+}
+function liveNote(k, msg) { LIVE["note_" + k] = msg; liveShow(); }
+async function liveSend(L, blob, overlap) {
+  if (blob.size < 1000) return;
+  const q = new URLSearchParams({source: L.source, overlap: overlap ? "1" : "0"});
+  if (L.source === "mic" && $("liveAs").value) q.set("speaker", $("liveAs").value);
+  try {
+    const r = await fetch(`/calls/${L.call}/audio?${q}`, {method: "POST", headers: {"Content-Type": blob.type}, body: blob});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error(j.detail || ("HTTP " + r.status));
+    L.sent++;
+    liveNote(L.source, j.text ? `heard “${j.text.slice(0, 90)}${j.text.length > 90 ? "…" : ""}” (${j.transcribe_s} s to transcribe)` : "no words in the last piece");
+  } catch (e) { liveNote(L.source, "a piece wasn't sent: " + e.message); }
+}
+async function liveStart(source, stream, owned) {
+  const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([LIVE_WORKLET], {type: "application/javascript"})));
+  const node = new AudioWorkletNode(ctx, "lvl"), mute = ctx.createGain();
+  mute.gain.value = 0;  // the graph must reach the speakers to run; at zero volume nothing is played back
+  ctx.createMediaStreamSource(stream).connect(node); node.connect(mute); mute.connect(ctx.destination);
+  await ctx.resume();
+  const L = {source, call: callId, stream, owned, ctx, node, cur: null, next: null, chain: Promise.resolve(), floor: 0.008, sent: 0, voice: false};
+  const seg = (overlap) => {
+    const s = {chunks: [], age: 0, voiced: 0, quiet: 0, overlap, rec: new MediaRecorder(stream, type ? {mimeType: type} : undefined)};
+    s.rec.ondataavailable = e => { if (e.data && e.data.size) s.chunks.push(e.data); };
+    s.rec.start(); return s;
+  };
+  L.close = (s, send) => new Promise(res => { s.rec.onstop = res; s.rec.state !== "inactive" ? s.rec.stop() : res(); }).then(() => {
+    if (!send) return;
+    const blob = new Blob(s.chunks, {type: (s.rec.mimeType || type || "audio/webm").split(";")[0]});
+    L.chain = L.chain.then(() => liveSend(L, blob, s.overlap));  // in order, one at a time
+  });
+  const roll = (send) => { const s = L.cur; L.cur = L.next || seg(false); L.next = null; L.close(s, send); };
+  L.cur = seg(false);
+  node.port.onmessage = ({data: [rms, ms]}) => {
+    const voice = rms > Math.max(0.012, L.floor * 3);
+    if (!voice) L.floor = Math.min(0.05, L.floor * 0.97 + rms * 0.03);
+    const s = L.cur;
+    s.age += ms; if (L.next) L.next.age += ms;
+    if (voice) { s.voiced += ms; s.quiet = 0; } else s.quiet += ms;
+    if (voice !== L.voice) { L.voice = voice; const d = $("livedot-" + source); if (d) d.classList.toggle("on", voice); }
+    if (s.voiced >= LIVE_MIN_VOICE && s.quiet >= LIVE_PAUSE) return roll(true);           // they paused: send it
+    if (s.voiced < LIVE_MIN_VOICE && s.age > LIVE_IDLE) return roll(false);                // only silence: drop it
+    if (s.voiced >= LIVE_MIN_VOICE && s.age >= LIVE_MAX - LIVE_OVERLAP && !L.next) L.next = seg(true);
+    if (s.age >= LIVE_MAX) roll(true);                                                     // no pause: cut here
+  };
+  LIVE[source] = L; LIVE["note_" + source] = "listening";
+  liveShow();
+}
+function liveStop(source) {
+  const L = LIVE[source];
+  if (!L) return;
+  LIVE[source] = null;
+  L.node.port.onmessage = null;
+  const s = L.cur;
+  if (L.next) L.close(L.next, false);
+  if (s) L.close(s, s.voiced >= LIVE_MIN_VOICE).then(() => L.owned.getTracks().forEach(t => t.stop()));
+  else L.owned.getTracks().forEach(t => t.stop());
+  L.ctx.close().catch(() => {});
+  liveNote(source, "stopped");
+}
+function liveStopAll() { liveStop("mic"); liveStop("tab"); }
+$("liveMic").onclick = async () => {
+  if (LIVE.mic) return liveStop("mic");
+  if (!callId) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { return liveNote("mic", e && e.name === "NotAllowedError" ? "mic blocked: allow it in the address bar" : "mic unavailable: " + ((e && e.name) || e)); }
+  try { await liveStart("mic", stream, stream); }
+  catch (e) { stream.getTracks().forEach(t => t.stop()); liveNote("mic", "couldn't start: " + e.message); }
+};
+$("liveTab").onclick = async () => {
+  if (LIVE.tab) return liveStop("tab");
+  if (!callId) return;
+  let shared;
+  try {
+    shared = await navigator.mediaDevices.getDisplayMedia({video: {displaySurface: "browser"}, audio: true,
+      selfBrowserSurface: "exclude", preferCurrentTab: false});
+  } catch (e) { return liveNote("tab", e && e.name === "NotAllowedError" ? "sharing was cancelled" : "tab capture unavailable: " + ((e && e.name) || e)); }
+  const audio = shared.getAudioTracks();
+  if (!audio.length) {
+    shared.getTracks().forEach(t => t.stop());
+    return liveNote("tab", "no sound was shared: pick the meeting's tab and turn on “Share tab audio” (Chrome or Edge)");
+  }
+  shared.getTracks().forEach(t => { t.onended = () => liveStop("tab"); });  // "Stop sharing" in the browser
+  try { await liveStart("tab", new MediaStream(audio), shared); }
+  catch (e) { shared.getTracks().forEach(t => t.stop()); liveNote("tab", "couldn't start: " + e.message); }
+};
+$("liveAs").onchange = liveShow;
 async function loadViews() {
   try {
     const r = await api("/views");

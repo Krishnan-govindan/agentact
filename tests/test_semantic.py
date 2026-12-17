@@ -140,3 +140,19 @@ def test_unsafe_view_values_refused():
         sem.View(id="V-1", title="x", metrics=["spend"], window_hours=24, filters={"channel": "x'; drop table t"})
     with pytest.raises(Exception):
         sem.View(id="V-1", title="x", metrics=["Spend; --"], window_hours=24)
+
+
+def test_refine_adds_and_removes_metrics_instead_of_replacing_them():
+    metrics = sem.parse(sem.default_metric_records())["metrics"]
+    v, _ = sem.build_view({"metrics": ["spend", "conversions"], "by": "channel", "window_hours": 720}, metrics, vid="V-1")
+    v2, _ = sem.build_view({"add_metrics": ["CTR"]}, metrics, vid="V-1", version=2, base=v)
+    assert v2.metrics == ["spend", "conversions", "ctr"] and v2.by == "channel" and v2.window_hours == 720
+    v3, _ = sem.build_view({"remove_metrics": ["spend"]}, metrics, vid="V-1", version=3, base=v2)
+    assert v3.metrics == ["conversions", "ctr"]
+    v4, _ = sem.build_view({"add_metrics": ["qualified leads"]}, metrics, vid="V-1", version=4, base=v3)
+    assert v4.metrics == ["conversions", "ctr"] and v4.missing == ["qualified leads"] and v4.status == "needs_definition"
+    gone, notes = sem.build_view({"remove_metrics": ["conversions", "CTR", "qualified leads"]}, metrics,
+                                 vid="V-1", version=5, base=v4)
+    assert gone is None and "no metric" in notes[0]
+    v5, _ = sem.build_view({"metrics": ["cpa"]}, metrics, vid="V-1", version=5, base=v4)
+    assert v5.metrics == ["cpa"] and v5.missing == []  # a full list still replaces

@@ -615,6 +615,13 @@ def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 
     terms = spec.get("metrics")
     if terms is None and spec.get("metric"):
         terms = [spec["metric"]]
+    adds, drops = list(spec.get("add_metrics") or []), list(spec.get("remove_metrics") or [])
+    if (adds or drops) and not terms:  # "add CTR to it" keeps what the chart already shows
+        gone = {resolve_metric(str(t), metrics) or str(t).strip().lower() for t in drops}
+        terms = [t for t in [*data.get("metrics", []), *data.get("missing", [])]
+                 if t not in gone and t.lower() not in gone] + adds
+        if not terms:
+            return None, ["That would leave the chart with no metric. Nothing was saved."]
     if terms:
         found, missing = [], []
         for term in [str(t).strip() for t in terms if str(t).strip()][:6]:
