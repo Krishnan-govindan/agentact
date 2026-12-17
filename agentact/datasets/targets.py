@@ -28,7 +28,7 @@ TABLES: dict[str, list[tuple[str, str]]] = {
                   ("clicks", "int"), ("spend", "float"), ("conversions", "int"), ("revenue", "float")],
     "campaigns": [("campaign_ref", "text"), ("campaign_name", "text"), ("channel", "text"), ("objective", "text"),
                   ("status", "text"), ("impressions_30d", "int")],
-    "dataset_info": [("key", "text"), ("value", "text")],
+    "dataset_info": [("key", "text"), ("value", "long")],
 }
 ORDER_BY = {"ad_hourly": "campaign_ref, event_hour", "campaigns": "campaign_ref", "dataset_info": "key"}
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
@@ -91,8 +91,10 @@ def _rows(con, table: str, ts_as: str = "datetime"):
     return rows
 
 
-def _ddl(table: str, types: dict[str, str], qualified: str, extra: str = "") -> str:
-    cols = ", ".join(f"{n} {types[k]}" for n, k in TABLES[table])
+def _ddl(table: str, types: dict[str, str], qualified: str, extra: str = "", quote: str = "") -> str:
+    """quote: "`" (MySQL) or "[]" (SQL Server), where `key` is a reserved word."""
+    q = (lambda n: f"{quote[0]}{n}{quote[-1]}") if quote else (lambda n: n)
+    cols = ", ".join(f"{q(n)} {types[k]}" for n, k in TABLES[table])
     return f"CREATE TABLE {qualified} ({cols}){extra}"
 
 
@@ -119,13 +121,14 @@ def _sqlite(con, t: Target, ro) -> str:
     tmp = path.with_suffix(path.suffix + ".loading")
     tmp.unlink(missing_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    types = {"ts": "TEXT", "text": "TEXT", "int": "INTEGER", "float": "REAL"}
+    types = {"ts": "TEXT", "text": "TEXT", "long": "TEXT", "int": "INTEGER", "float": "REAL"}
     lite = sqlite3.connect(tmp)
     try:
         for table, cols in TABLES.items():
             lite.execute(_ddl(table, types, table))
             lite.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(cols))})", _rows(con, table, "text"))
         lite.execute("CREATE INDEX ad_hourly_time ON ad_hourly (event_hour)")
+        lite.execute("CREATE UNIQUE INDEX campaigns_ref ON campaigns (campaign_ref)")
         lite.commit()
     finally:
         lite.close()
@@ -152,7 +155,7 @@ def _postgres(con, t: Target, ro) -> str:
             admin.autocommit = True
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(t.database)))
         conn = connect(t.database)
-    types = {"ts": "timestamptz", "text": "text", "int": "bigint", "float": "double precision"}
+    types = {"ts": "timestamptz", "text": "text", "long": "text", "int": "bigint", "float": "double precision"}
     s = t.schema
     with conn:
         conn.execute("SET TIME ZONE 'UTC'")
@@ -165,6 +168,7 @@ def _postgres(con, t: Target, ro) -> str:
                     for row in _rows(con, table, "utc"):
                         cp.write_row(row)
             cur.execute(f"CREATE INDEX ON {s}.ad_hourly (event_hour)")
+            cur.execute(f"ALTER TABLE {s}.campaigns ADD PRIMARY KEY (campaign_ref)")
             if ro:
                 user, pw = ro
                 ident, lit = sql.Identifier(user), sql.Literal(pw)
@@ -185,7 +189,7 @@ def _mysql(con, t: Target, ro) -> str:
         import pymysql
     except ImportError as exc:
         raise TargetError("loading into MySQL/MariaDB needs PyMySQL: pip install -r requirements-data.txt") from exc
-    types = {"ts": "DATETIME", "text": "VARCHAR(255)", "int": "BIGINT", "float": "DOUBLE"}
+    types = {"ts": "DATETIME", "text": "VARCHAR(255)", "long": "TEXT", "int": "BIGINT", "float": "DOUBLE"}
     db = t.database
     conn = pymysql.connect(host=t.host, port=t.port or 3306, user=t.user, password=t.password, autocommit=False,
                            connect_timeout=10, charset="utf8mb4")
@@ -195,12 +199,14 @@ def _mysql(con, t: Target, ro) -> str:
             cur.execute(f"USE `{db}`")
             for table, cols in TABLES.items():
                 cur.execute(f"DROP TABLE IF EXISTS `{table}`")
-                cur.execute(_ddl(table, types, f"`{table}`", " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"))
+                cur.execute(_ddl(table, types, f"`{table}`", " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", quote="`"))
                 rows = _rows(con, table)
                 ins = f"INSERT INTO `{table}` VALUES ({', '.join(['%s'] * len(cols))})"
                 for i in range(0, len(rows), 5000):
                     cur.executemany(ins, rows[i:i + 5000])
             cur.execute("CREATE INDEX ad_hourly_time ON ad_hourly (event_hour)")
+            # MariaDB joins with nested loops: without this key a 30-day chart took 13 s instead of 1
+            cur.execute("ALTER TABLE campaigns ADD PRIMARY KEY (campaign_ref)")
             if ro:
                 user, pw = ro
                 cur.execute("CREATE USER IF NOT EXISTS %s@'%%' IDENTIFIED BY %s", (user, pw))
@@ -236,7 +242,7 @@ def _clickhouse(con, t: Target, ro) -> str:
             raise TargetError(f"ClickHouse: {r.text.strip()[:300]}")
         return r.text
 
-    types = {"ts": "DateTime('UTC')", "text": "String", "int": "UInt64", "float": "Float64"}
+    types = {"ts": "DateTime('UTC')", "text": "String", "long": "String", "int": "UInt64", "float": "Float64"}
     db = t.database
     run(f"CREATE DATABASE IF NOT EXISTS {db}")
     for table in TABLES:
@@ -284,18 +290,19 @@ def _sqlserver(con, t: Target, ro) -> str:
             user, pw = ro
             master.cursor().execute(f"IF SUSER_ID(N'{user}') IS NULL CREATE LOGIN [{user}] WITH PASSWORD = N'{pw}' "
                                     f"ELSE ALTER LOGIN [{user}] WITH PASSWORD = N'{pw}'")
-    types = {"ts": "DATETIME2(0)", "text": "NVARCHAR(255)", "int": "BIGINT", "float": "FLOAT"}
+    types = {"ts": "DATETIME2(0)", "text": "NVARCHAR(255)", "long": "NVARCHAR(MAX)", "int": "BIGINT", "float": "FLOAT"}
     with connect(db) as conn:
         cur = conn.cursor()
         cur.execute(f"IF SCHEMA_ID(N'{s}') IS NULL EXEC('CREATE SCHEMA [{s}]')")
         for table in TABLES:
             cur.execute(f"DROP TABLE IF EXISTS [{s}].[{table}]")
-            cur.execute(_ddl(table, types, f"[{s}].[{table}]"))
+            cur.execute(_ddl(table, types, f"[{s}].[{table}]", quote="[]"))
             rows = _rows(con, table)
             for i in range(0, len(rows), 1000):  # SQL Server takes at most 1000 rows per VALUES list
                 values = ",".join("(" + ",".join(_mssql_lit(v) for v in r) + ")" for r in rows[i:i + 1000])
                 cur.execute(f"INSERT INTO [{s}].[{table}] VALUES {values}")
         cur.execute(f"CREATE INDEX ad_hourly_time ON [{s}].[ad_hourly] (event_hour)")
+        cur.execute(f"ALTER TABLE [{s}].[campaigns] ADD CONSTRAINT campaigns_pk PRIMARY KEY (campaign_ref)")
         if ro:
             user = ro[0]
             cur.execute(f"IF USER_ID(N'{user}') IS NULL CREATE USER [{user}] FOR LOGIN [{user}]")

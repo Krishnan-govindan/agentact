@@ -16,8 +16,14 @@ nodes are rewritten first:
 """
 from __future__ import annotations
 
+import logging
+
 import sqlglot
 from sqlglot import exp
+
+# sqlglot warns on every query whose ORDER BY position cannot carry NULLS LAST; the order of
+# NULLs is cosmetic here, and the warning would flood the logs on every tick
+logging.getLogger("sqlglot").setLevel(logging.ERROR)
 
 _UNITS = {"MINUTE": "MINUTE", "MINUTES": "MINUTE", "HOUR": "HOUR", "HOURS": "HOUR", "DAY": "DAY",
           "DAYS": "DAY", "WEEK": "WEEK", "WEEKS": "WEEK", "MONTH": "MONTH", "MONTHS": "MONTH",
@@ -103,7 +109,12 @@ def _bigquery_trunc(unit: str, x: exp.Expression):
     return _fn("TIMESTAMP_TRUNC", x, exp.var("ISOWEEK")) if unit == "WEEK" else None
 
 
-_TRUNC = {"sqlite": _sqlite_trunc, "tsql": _tsql_trunc, "oracle": _oracle_trunc, "mysql": _mysql_trunc,
+def _clickhouse_trunc(unit: str, x: exp.Expression):
+    # dateTrunc returns a Date for week, month and year; keep every bucket a DateTime
+    return _fn("toDateTime", _fn("dateTrunc", unit.lower(), x)) if unit in ("WEEK", "MONTH", "YEAR") else None
+
+
+_TRUNC = {"clickhouse": _clickhouse_trunc, "sqlite": _sqlite_trunc, "tsql": _tsql_trunc, "oracle": _oracle_trunc, "mysql": _mysql_trunc,
           "bigquery": _bigquery_trunc}
 _NOW = {"tsql": lambda: _fn("SYSUTCDATETIME"), "oracle": lambda: _fn("SYS_EXTRACT_UTC", exp.var("SYSTIMESTAMP")),
         "mysql": lambda: _fn("UTC_TIMESTAMP")}

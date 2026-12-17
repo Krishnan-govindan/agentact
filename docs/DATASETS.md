@@ -11,6 +11,21 @@ and set standing orders on real numbers instead. Connections are in
 | **Google Analytics 4 sample** | Google Merchandise Store web analytics, Nov 2020 to Jan 2021 (obfuscated) | BigQuery public dataset, `bigquery` connection | conversions and revenue by channel; no ad spend |
 | **ClickHouse playground** | NYC taxi trips, UK house prices, Yandex.Metrica web analytics, GitHub events and more | `clickhouse_playground` connection, no sign-up | not ad data: for exploring until metrics can be defined on any table |
 
+## With Docker
+
+`docker compose up --build` starts Postgres and ClickHouse, downloads Criteo's file once (kept
+in a volume) and loads it into both and into DuckDB and SQLite files, with a read-only user
+`agentact_ro` that the app's connections use. Add `--profile mysql` for MySQL and MariaDB,
+`--profile sqlserver` for SQL Server (set `MSSQL_ACCEPT_EULA=Y` in `.env` only after accepting
+Microsoft's license; it runs emulated on Apple Silicon), or `--profile all`. Then:
+
+```sh
+docker compose exec app python -m agentact.cli doctor all
+```
+
+Google's Toolbox (BigQuery, Snowflake, Spanner) ships for linux/amd64 only, so on Apple Silicon
+run AgentAct outside Docker for those connections.
+
 ## Criteo attribution (the ad dataset)
 
 Source: [criteo/criteo-attribution-dataset](https://huggingface.co/datasets/criteo/criteo-attribution-dataset).

@@ -11,3 +11,7 @@ __pycache__
 **/__pycache__
 *.pyc
 web/graph.html
+data/raw
+data/public
+data/logs
+*.parquet

@@ -77,6 +77,13 @@ def test_errors_raise(res):
         mr.rows(mr.payload(res))
 
 
+def test_truncation_flag_is_seen():
+    cut = {"success": True, "columns": ["a"], "rows": [[1]], "truncated": True, "warning": "limited"}
+    assert mr.rows(cut) == [{"a": 1}] and mr.truncated(cut)
+    assert not mr.truncated({"columns": ["a"], "rows": [[1]]}) and not mr.truncated([{"a": 1}])
+    assert mr.truncated({"success": True, "data": {"rows": [], "has_more": True}})
+
+
 def test_text_that_is_not_rows_raises():
     with pytest.raises(SourceError):
         mr.rows(mr.payload(result(["| a | b |\n|---|---|\n| 1 | 2 |"])))

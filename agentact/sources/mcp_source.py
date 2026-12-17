@@ -159,7 +159,12 @@ class MCPSource:
 
     async def query(self, sql: str) -> list[dict]:
         data = await self._call(self.tools["query"], self._query_args(guard_sql(sql, self.dialect)))
-        return mcp_results.rows(data)[:MAX_ROWS]
+        rows = mcp_results.rows(data)
+        if len(rows) < MAX_ROWS and mcp_results.truncated(data):
+            # a short, cut answer would hide rows (a breaching campaign, a chart's bars): refuse it
+            raise SourceError(f"{self.name}: the MCP server cut the result to {len(rows)} rows; raise its "
+                              f"row or size limit (see config/connections.example.yaml)")
+        return rows[:MAX_ROWS]
 
     def actions(self) -> list[str]:
         return list(self.action_tools)

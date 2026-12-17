@@ -85,7 +85,8 @@ connections:
 
   # ---- Postgres, MySQL, MariaDB, SQL Server, SQLite: one server (DBHub) -------------
   # DSN formats: postgres://user:pass@host:5432/db?sslmode=require
-  #              mysql://user:pass@host:3306/db   mariadb://user:pass@host:3306/db
+  #              mysql://user:pass@host:3306/db?sslmode=require (MySQL 8 logins need TLS)
+  #              mariadb://user:pass@host:3306/db
   #              sqlserver://user:pass@host:1433/db?sslmode=disable
   # Neon and Supabase are Postgres too: their connection strings work in POSTGRES_URL.
   postgres:
@@ -120,11 +121,13 @@ connections:
   duckdb:
     <<: *duckdb
     description: A DuckDB file via MotherDuck's server (read-only)
-    args: ["mcp-server-motherduck@1.1.1", "--db-path", "${DUCKDB_PATH}"]
+    args: ["mcp-server-motherduck@1.1.1", "--db-path", "${DUCKDB_PATH}", "--max-rows", "1000",
+           "--max-chars", "5000000"]   # its defaults (50,000 characters) cut wide answers
   motherduck:
     <<: *duckdb
     description: MotherDuck cloud DuckDB (read-only; includes the sample_data database)
-    args: ["mcp-server-motherduck@1.1.1", "--db-path", "md:", "--motherduck-saas-mode"]
+    args: ["mcp-server-motherduck@1.1.1", "--db-path", "md:", "--motherduck-saas-mode", "--max-rows", "1000",
+           "--max-chars", "5000000"]
     env: {MOTHERDUCK_TOKEN: "${MOTHERDUCK_TOKEN}"}
     # schemas: ["sample_data.*", "my_db.main"]   # catalog.* = a whole database
 

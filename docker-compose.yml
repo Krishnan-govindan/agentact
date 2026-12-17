@@ -1,7 +1,26 @@
-# AgentAct + a SYNTHETIC multi-channel ads database (Meta, Google, YouTube) in Postgres.
-#   cp .env.example .env   # set OPENAI_API_KEY, LLM_API_KEY, AGENTACT_ADMIN_TOKEN, POSTGRES_PASSWORD
+# AgentAct with databases to connect to:
+#   - a SYNTHETIC multi-channel ads database (Meta, Google, YouTube) in Postgres, with pause actions
+#   - REAL ad traffic (Criteo's attribution dataset, 30 days, 675 campaigns) loaded into
+#     Postgres, ClickHouse, a DuckDB file and a SQLite file (docs/DATASETS.md)
+#
+#   cp .env.example .env    # set OPENAI_API_KEY, LLM_API_KEY, AGENTACT_ADMIN_TOKEN,
+#                           #     POSTGRES_PASSWORD and AGENTACT_RO_PASSWORD
 #   docker compose up --build
-# Then open http://localhost:8080, sign in, and say "use ads_mcp".
+#   docker compose --profile mysql up --build       # also MySQL and MariaDB
+#   docker compose --profile sqlserver up --build   # also SQL Server (accept its license first, below)
+#   docker compose --profile all up --build         # both
+#
+# The first run downloads Criteo's file (653 MB, kept in a volume) and loads it (about a minute).
+# Then open http://localhost:8080, sign in, and say "use postgres" (or clickhouse, duckdb,
+# sqlite, mysql, mariadb, sqlserver: the real data) or "use ads_mcp" (the synthetic data).
+# Check them all: docker compose exec app python -m agentact.cli doctor all
+#
+# AgentAct reads the real data as agentact_ro, a user that can only SELECT it.
+# POSTGRES_PASSWORD is the admin password of the bundled Postgres, ClickHouse, MySQL and MariaDB.
+
+x-ro-password: &ro_password
+  AGENTACT_RO_PASSWORD: ${AGENTACT_RO_PASSWORD:?set AGENTACT_RO_PASSWORD in .env (12+ letters and digits, mixed case)}
+
 services:
   ads-db:
     image: postgres:16
@@ -15,6 +34,60 @@ services:
       interval: 3s
       retries: 20
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: agentact
+      CLICKHOUSE_PASSWORD: ${POSTGRES_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes: [clickhouse:/var/lib/clickhouse]
+    ulimits: {nofile: {soft: 262144, hard: 262144}}
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user agentact --password \"$$CLICKHOUSE_PASSWORD\" -q 'SELECT 1'"]
+      interval: 3s
+      retries: 40
+
+  mysql:
+    image: mysql:8.4
+    profiles: [mysql, all]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [mysql:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 3s
+      retries: 60
+
+  mariadb:
+    image: mariadb:11.4
+    profiles: [mysql, all]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [mariadb:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 60
+
+  # SQL Server is Microsoft software under its own license: set MSSQL_ACCEPT_EULA=Y in .env
+  # once you have read and accepted it (https://go.microsoft.com/fwlink/?linkid=857698),
+  # and MSSQL_SA_PASSWORD (8+ characters, upper and lower case, digits). It runs as amd64,
+  # emulated on Apple Silicon.
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    profiles: [sqlserver, all]
+    environment:
+      ACCEPT_EULA: ${MSSQL_ACCEPT_EULA:-N}
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-}
+    volumes: [sqlserver:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b"]
+      interval: 5s
+      retries: 60
+      start_period: 20s
+
   seed-ads:
     build: .
     command: ["python", "-m", "agentact.cli", "sample-db"]
@@ -24,17 +97,87 @@ services:
       ads-db: {condition: service_healthy}
     restart: "no"
 
+  # Real ad data into the default databases (the download is cached in the criteo-raw volume).
+  load-public:
+    build: .
+    command: ["python", "-m", "agentact.cli", "load-public", "criteo",
+              "--into", "postgres://agentact@ads-db:5432/criteo?password_env=POSTGRES_PASSWORD&sslmode=disable",
+              "--into", "clickhouse://agentact@clickhouse:8123/criteo?password_env=POSTGRES_PASSWORD",
+              "--into", "duckdb:///app/data/public/criteo.duckdb",
+              "--into", "sqlite:///app/data/public/criteo.sqlite",
+              "--readonly-user", "agentact_ro"]
+    environment:
+      <<: *ro_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes: [criteo-raw:/app/data/raw, public-files:/app/data/public]
+    depends_on:
+      ads-db: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+    restart: "no"
+
+  load-public-mysql:
+    build: .
+    profiles: [mysql, all]
+    command: ["python", "-m", "agentact.cli", "load-public", "criteo",
+              "--into", "mysql://root@mysql:3306/criteo?password_env=POSTGRES_PASSWORD",
+              "--into", "mariadb://root@mariadb:3306/criteo?password_env=POSTGRES_PASSWORD",
+              "--readonly-user", "agentact_ro"]
+    environment:
+      <<: *ro_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [criteo-raw:/app/data/raw]
+    depends_on:
+      load-public: {condition: service_completed_successfully}  # reuses its download
+      mysql: {condition: service_healthy}
+      mariadb: {condition: service_healthy}
+    restart: "no"
+
+  load-public-sqlserver:
+    build: .
+    profiles: [sqlserver, all]
+    command: ["python", "-m", "agentact.cli", "load-public", "criteo",
+              "--into", "sqlserver://sa@sqlserver:1433/criteo?password_env=MSSQL_SA_PASSWORD",
+              "--readonly-user", "agentact_ro"]
+    environment:
+      <<: *ro_password
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-}
+    volumes: [criteo-raw:/app/data/raw]
+    depends_on:
+      load-public: {condition: service_completed_successfully}
+      sqlserver: {condition: service_healthy}
+    restart: "no"
+
   app:
     build: .
     env_file: .env
     environment:
       ADS_DB_URL: postgresql://agentact:${POSTGRES_PASSWORD}@ads-db:5432/ads
       HOST: 0.0.0.0
+      # The connection presets, pointed at the bundled databases as the read-only user
+      POSTGRES_URL: postgres://agentact_ro:${AGENTACT_RO_PASSWORD}@ads-db:5432/criteo?sslmode=disable
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_USER: agentact_ro
+      CLICKHOUSE_PASSWORD: ${AGENTACT_RO_PASSWORD}
+      DUCKDB_PATH: /app/data/public/criteo.duckdb
+      SQLITE_PATH: /app/data/public/criteo.sqlite
+      MYSQL_URL: mysql://agentact_ro:${AGENTACT_RO_PASSWORD}@mysql:3306/criteo?sslmode=require  # MySQL 8 logins need TLS
+      MARIADB_URL: mariadb://agentact_ro:${AGENTACT_RO_PASSWORD}@mariadb:3306/criteo?sslmode=disable
+      SQLSERVER_URL: sqlserver://agentact_ro:${AGENTACT_RO_PASSWORD}@sqlserver:1433/criteo?sslmode=disable
     ports: ["127.0.0.1:8080:8080"]
-    volumes: [cognee:/app/.cognee]
+    volumes: [cognee:/app/.cognee, public-files:/app/data/public:ro]
     depends_on:
       seed-ads: {condition: service_completed_successfully}
+      load-public: {condition: service_completed_successfully}
+      load-public-mysql: {condition: service_completed_successfully, required: false}
 
 volumes:
   ads-db:
+  clickhouse:
+  mysql:
+  mariadb:
+  sqlserver:
+  criteo-raw:
+  public-files:
   cognee:

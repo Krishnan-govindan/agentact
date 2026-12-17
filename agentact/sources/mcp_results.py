@@ -78,6 +78,17 @@ def payload(result) -> Any:
     return _loads("".join(texts))
 
 
+def truncated(data: Any) -> bool:
+    """Did the server say it cut the result short (MotherDuck: "truncated"; others: has_more)?"""
+    for _ in range(4):
+        if not isinstance(data, dict):
+            return False
+        if any(data.get(k) for k in ("truncated", "has_more", "hasMore", "is_truncated")):
+            return True
+        data = data.get("data") if isinstance(data.get("data"), dict) else data.get("result")
+    return False
+
+
 def _names(cols) -> list[str]:
     return [c if isinstance(c, str) else (c.get("name") or c.get("column") or "") for c in cols]
 
