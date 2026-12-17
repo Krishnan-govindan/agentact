@@ -17,9 +17,10 @@
 # labels it REPLAYED. auto replays only a dataset `cli load-public` loaded (it writes a
 # dataset_info table); your own live data never replays unless you set `replay: on`.
 #
-# Tested end to end (Dec 17, 2026): demo, ads_mcp, ads_postgres, clickhouse_playground, postgres, sqlite,
-# duckdb, and Google Toolbox on Postgres and SQLite. The others use the same servers and
-# parsers but need an account (or a running database) that was not available to test.
+# Tested end to end (Dec 17, 2026): demo, ads_mcp, ads_postgres, clickhouse_playground, postgres, mysql,
+# mariadb, clickhouse, sqlite, duckdb (the Docker databases, on real Criteo data), and Google
+# Toolbox on Postgres and SQLite. The others use the same servers and parsers but need an
+# account (or a license accepted: sqlserver) that was not available to test.
 
 x-dbhub: &dbhub                  # Bytebase DBHub: Postgres, MySQL, MariaDB, SQL Server, SQLite
   type: mcp

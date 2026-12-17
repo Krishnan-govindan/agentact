@@ -1,3 +1,4 @@
 # Development and tests
 -r requirements.txt
 pytest==8.4.2
+PyMySQL==1.2.4        # the MySQL and MariaDB cross-database tests (tests/warehouses.py)

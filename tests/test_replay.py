@@ -1,7 +1,8 @@
 """Replay to now: old data, played back hour by hour, gives the same answers on every database.
 
 Historical data (it ends a year and a half ago, so the live clock sees nothing) goes into
-SQLite, DuckDB and Postgres (when ADS_DB_URL is set). With a replay clock every order,
+SQLite and DuckDB, and Postgres, MySQL, MariaDB and ClickHouse when their URLs are set
+(tests/warehouses.py; CI sets them all). With a replay clock every order,
 investigation, overview and chart query must:
 - see exactly the hours up to the replay cursor, never a row after it,
 - agree across databases, including sessions whose time zone isn't UTC,
@@ -9,8 +10,6 @@ investigation, overview and chart query must:
 """
 import asyncio
 import datetime as dt
-import os
-import sqlite3
 from types import SimpleNamespace
 
 import duckdb
@@ -19,7 +18,9 @@ import pytest
 from agentact import orders as od, replay, semantic as sem
 from agentact.sources import guard_sql
 from agentact.sql_dialects import transpile
-from tests.test_dialects import CAMPAIGNS, METRICS, MP, _norm, _run
+from tests import warehouses
+from tests.test_dialects import CAMPAIGN_COLS, CAMPAIGNS, INSIGHT_COLS, METRICS, MP, _norm, _run
+from tests.warehouses import same
 
 HOUR = dt.timedelta(hours=1)
 LAST = dt.datetime(2025, 3, 31, 23)  # the newest hour of the "historical" data
@@ -69,85 +70,44 @@ QUERIES = _queries(CLOCK)
 TZ_PROOF = ["order_cpa", "order_ctr", "order_roas", "facts", "overview", "view_by_hour", "view_post", "view_total"]
 
 
-def _load(con, ts_type: str, fmt):
-    con.execute("CREATE TABLE campaigns (campaign_ref TEXT, campaign_name TEXT, status TEXT, platform TEXT, "
-                "objective TEXT)")
-    con.execute(f"CREATE TABLE ad_insights (event_hour {ts_type}, campaign_ref TEXT, cost_usd DECIMAL(12,2), "
-                "impr INTEGER, clicks INTEGER, purchases INTEGER, purchase_value DECIMAL(12,2))")
-    con.execute("CREATE TABLE dataset_info (key TEXT, value TEXT)")
-    con.executemany("INSERT INTO campaigns VALUES (?, ?, ?, ?, ?)", CAMPAIGNS)
-    con.executemany("INSERT INTO ad_insights VALUES (?, ?, ?, ?, ?, ?, ?)", [(fmt(r[0]), *r[1:]) for r in ROWS])
-    con.executemany("INSERT INTO dataset_info VALUES (?, ?)", INFO)
-
-
 @pytest.fixture(scope="module")
 def dbs(tmp_path_factory):
-    plain = lambda t: t.strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
-    out = {}
-    duck = duckdb.connect()
-    duck.execute("SET TimeZone = 'UTC'")
-    _load(duck, "TIMESTAMP", plain)
-    out["duckdb"] = duck
-    lite = sqlite3.connect(tmp_path_factory.mktemp("replay") / "t.sqlite")
-    _load(lite, "TEXT", plain)
-    out["sqlite"] = lite
-    # a time-zone column read in a session that isn't UTC: the replay window must not move
-    duck_la = duckdb.connect()
-    duck_la.execute("SET TimeZone = 'America/Los_Angeles'")
-    _load(duck_la, "TIMESTAMPTZ", lambda t: plain(t) + "+00")
-    out["duckdb_la"] = duck_la
-    pg = None
-    if os.environ.get("ADS_DB_URL", "").startswith("postgres"):
-        import psycopg
-
-        pg = psycopg.connect(os.environ["ADS_DB_URL"], autocommit=True)
-        pg.execute("DROP SCHEMA IF EXISTS agentact_replay_test CASCADE")
-        pg.execute("CREATE SCHEMA agentact_replay_test")
-        pg.execute("SET search_path TO agentact_replay_test")
-        pg.execute("SET TIME ZONE 'UTC'")
-        pg.execute("CREATE TABLE campaigns (campaign_ref TEXT, campaign_name TEXT, status TEXT, platform TEXT, "
-                   "objective TEXT)")
-        pg.execute("CREATE TABLE ad_insights (event_hour TIMESTAMPTZ, campaign_ref TEXT, cost_usd NUMERIC(12,2), "
-                   "impr INTEGER, clicks INTEGER, purchases INTEGER, purchase_value NUMERIC(12,2))")
-        pg.execute("CREATE TABLE dataset_info (key TEXT, value TEXT)")
-        with pg.cursor() as cur:
-            cur.executemany("INSERT INTO campaigns VALUES (%s, %s, %s, %s, %s)", CAMPAIGNS)
-            cur.executemany("INSERT INTO ad_insights VALUES (%s::timestamp AT TIME ZONE 'UTC', %s, %s, %s, %s, %s, %s)",
-                            ROWS)
-            cur.executemany("INSERT INTO dataset_info VALUES (%s, %s)", INFO)
-        out["postgres"] = pg
-    yield out
-    if pg is not None:
-        pg.execute("DROP SCHEMA agentact_replay_test CASCADE")
-        pg.close()
-
-
-def _dialect(name: str) -> str:
-    return name.split("_")[0]
+    rows = [(r[0].strftime("%Y-%m-%d %H:%M:%S"), *r[1:]) for r in ROWS]
+    # duckdb_tz: a time-zone column, read below in a session that isn't UTC
+    out = warehouses.open_all("replay_test", tmp_path_factory.mktemp("replay"), tz_column_duckdb=True)
+    try:
+        for db in out.values():
+            db.create("campaigns", CAMPAIGN_COLS, CAMPAIGNS)
+            db.create("ad_insights", INSIGHT_COLS, rows)
+            db.create("dataset_info", [("key", "text"), ("value", "text")], INFO)
+        yield out
+    finally:
+        warehouses.close_all(out)
 
 
 @pytest.mark.parametrize("query", list(QUERIES))
 def test_replay_answers_agree_on_every_database(dbs, query):
     truth = _norm(_run(dbs["duckdb"], QUERIES[query]("duckdb")))
     assert truth, f"{query} returned nothing on DuckDB; the replay should see data"
-    for name in ("sqlite", "postgres"):
-        if name in dbs:
-            sql = QUERIES[query](name)
-            guard_sql(sql, name)
-            assert _norm(_run(dbs[name], sql)) == truth, f"{name} differs on {query}:\n{sql}"
+    for name, db in dbs.items():
+        if name != "duckdb":
+            sql = QUERIES[query](db.dialect)
+            guard_sql(sql, db.dialect)
+            got = _norm(_run(db, sql))
+            assert same(got, truth), f"{name} differs on {query}:\n{sql}\n{got[:3]}\nvs\n{truth[:3]}"
 
 
 @pytest.mark.parametrize("query", TZ_PROOF)
 def test_replay_window_ignores_the_session_time_zone(dbs, query):
     truth = _norm(_run(dbs["duckdb"], QUERIES[query]("duckdb")))
-    assert _norm(_run(dbs["duckdb_la"], QUERIES[query]("duckdb"))) == truth
-    if "postgres" in dbs:
-        pg = dbs["postgres"]
-        pg.execute("SET TIME ZONE 'America/Los_Angeles'")
+    for name, db in dbs.items():
+        if name in ("duckdb", "sqlite"):  # SQLite has no session time zone
+            continue
+        db.time_zone("America/Los_Angeles")
         try:
-            assert _norm(_run(pg, QUERIES[query]("postgres"))) == truth, query
+            assert same(_norm(_run(db, QUERIES[query](db.dialect))), truth), f"{name} on {query}"
         finally:
-            pg.execute("SET TIME ZONE 'UTC'")
+            db.time_zone(None)
 
 
 def test_the_order_sees_exactly_the_last_two_replayed_hours(dbs):
@@ -160,14 +120,17 @@ def test_the_order_sees_exactly_the_last_two_replayed_hours(dbs):
     active = {c[0] for c in CAMPAIGNS if c[2] == "active"}
     expect = {ref: round(s / c, 2) if c else None for ref, (s, c) in want.items()
               if ref in active and (c == 0 or s / c > 15)}
-    for name in dbs:
-        got = {r["campaign_id"]: r["value"] for r in _run(dbs[name], QUERIES["order_cpa"](_dialect(name)))}
-        assert {k: (round(float(v), 2) if v is not None else None) for k, v in got.items()} == expect, name
+    for name, db in dbs.items():
+        got = {r["campaign_id"]: r["value"] for r in _run(db, QUERIES["order_cpa"](db.dialect))}
+        got = {k: (round(float(v), 2) if v is not None else None) for k, v in got.items()}
+        assert got.keys() == expect.keys(), name
+        for k, v in got.items():  # ROUND at an exact tie may go either way
+            assert (v is None and expect[k] is None) or abs(v - expect[k]) <= 0.0100001, (name, k, v, expect[k])
 
 
 def test_no_row_after_the_cursor_and_times_read_as_now(dbs):
-    for name in ("duckdb", "sqlite"):
-        rows = _norm(_run(dbs[name], QUERIES["view_by_hour"](_dialect(name))))
+    for name, db in dbs.items():
+        rows = _norm(_run(db, QUERIES["view_by_hour"](db.dialect)))
         labels = [dict(r)["label"] for r in rows]
         assert len(labels) == 48, name
         assert max(labels) == (REAL - HOUR).strftime("%Y-%m-%d %H:%M:%S"), name  # the cursor's hour, shifted

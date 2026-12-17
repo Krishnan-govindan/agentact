@@ -764,7 +764,10 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str, clo
         else:
             where += clock.arrived(t)
         group = "" if v.by == "total" else "\nGROUP BY 1"
-        extra = f", MIN({t}) AS p_first" if end else ""  # how far back the previous period's data reaches
+        # how far back the previous period's data reaches, and a marker that it has a row at all:
+        # ClickHouse fills an unmatched LEFT JOIN with 0s rather than NULLs (join_use_nulls=0, which a
+        # read-only session can't change), and a 0 would show as a fake -100%
+        extra = f", MIN({t}) AS p_first, 1 AS p_hit" if end else ""
         return (f"SELECT {label} AS label, {', '.join(cols)}{extra}\nFROM {frm}\n"
                 f"WHERE {' AND '.join(where + filt)}{group}")
 
@@ -777,11 +780,12 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str, clo
         out += [f"{rnd('cur.flag_value', flag.metric)} AS flag_value",
                 f"CASE WHEN cur.flag_value {flag.op} {float(flag.threshold)!r} THEN 1 ELSE 0 END AS flagged"]
     if compare:
-        out += [f"{rnd('prev.m_' + m, m)} AS p_{m}" for m in ids]
+        out += [f"CASE WHEN prev.p_hit = 1 THEN {rnd('prev.m_' + m, m)} END AS p_{m}" for m in ids]
         # 1 only when the previous period has data from (nearly) its start: a partial period
         # would turn "the 30 days before" into 5 days and show a fake +500%.
         tol = max(24, w // 10)
-        out.append(f"CASE WHEN prev.p_first <= {clock.since(2 * w - tol)} THEN 1 ELSE 0 END AS p_full")
+        out.append(f"CASE WHEN prev.p_hit = 1 AND prev.p_first <= {clock.since(2 * w - tol)} THEN 1 ELSE 0 END"
+                   " AS p_full")
     order = "1" if v.by in TIME_DIMS else f"m_{ids[0]} DESC"
     sql = (f"WITH cur AS (\n{period(w, 0)}\n)" + (f", prev AS (\n{period(2 * w, w)}\n)" if compare else "")
            + f"\nSELECT {', '.join(out)}\nFROM cur" + (" LEFT JOIN prev ON prev.label = cur.label" if compare else "")

@@ -10,7 +10,7 @@ import http.server
 import os
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -70,12 +70,15 @@ def _mapping(prefix):
 
 
 def test_load_into_files_and_query(source, tmp_path):
+    """Load into DuckDB and SQLite files and every server database the run can reach
+    (Postgres, MySQL, MariaDB, ClickHouse in CI); the same order finds the same campaigns."""
+    from tests import warehouses
+
     end = datetime(2026, 12, 17, 18)
-    urls = [f"duckdb://{tmp_path}/c.duckdb", f"sqlite://{tmp_path}/c.sqlite"]
-    if os.environ.get("ADS_DB_URL", "").startswith("postgres"):
-        urls.append(os.environ["ADS_DB_URL"].replace("/ads", "/criteo_test"))
+    servers = warehouses.load_targets("criteo_test")
+    urls = [f"duckdb://{tmp_path}/c.duckdb", f"sqlite://{tmp_path}/c.sqlite"] + [u for u, _r, _p in servers]
     lines = datasets.load("criteo", urls, cache_dir=tmp_path / "cache", source=source, end=end)
-    assert all("4 rows" in line for line in lines), lines
+    assert len(lines) == len(urls) and all("4 rows" in line for line in lines), lines
 
     duck = duckdb.connect(str(tmp_path / "c.duckdb"), read_only=True)
     assert duck.execute("SELECT max(event_hour), min(event_hour) FROM main.ad_hourly").fetchone() == (
@@ -87,18 +90,27 @@ def test_load_into_files_and_query(source, tmp_path):
     lite = sqlite3.connect(tmp_path / "c.sqlite")
     assert lite.execute("SELECT max(event_hour), typeof(clicks) FROM ad_hourly").fetchone() == (
         "2026-12-17 18:00:00", "integer")
-    duck.close()
 
+    # the order, as of the hour after the data ends (a replay clock: no database clock involved)
     metrics = sem.parse(sem.default_metric_records())["metrics"]
     o = od.Order(id="SO-1", metric="cpa", window_hours=48, op=">", threshold=1, actions=[], scope={})
-    q_duck = sem.compile_order(o, metrics["cpa"], _mapping("main."), "duckdb").replace(
-        "CURRENT_TIMESTAMP", "TIMESTAMP '2026-12-17 19:30:00'")
-    q_lite = sem.compile_order(o, metrics["cpa"], _mapping(""), "sqlite").replace(
-        "CURRENT_TIMESTAMP", "'2026-12-17 19:30:00'")
-    d = duckdb.connect(str(tmp_path / "c.duckdb"), read_only=True)
-    a = sorted((r[0], r[-1]) for r in d.execute(q_duck).fetchall())
-    b = sorted((r[0], r[-1]) for r in lite.execute(q_lite).fetchall())
-    assert a == b and [x[0] for x in a] == ["criteo_7", "criteo_9"]
+    clock = sem.Clock(now=end + timedelta(hours=1))
+
+    def found(con, prefix, dialect):
+        cur = con.execute(sem.compile_order(o, metrics["cpa"], _mapping(prefix), dialect, clock))
+        cols = [d[0] for d in cur.description]
+        return sorted((r[cols.index("campaign_id")], round(float(r[cols.index("value")]), 2)) for r in cur.fetchall())
+
+    want = found(duck, "main.", "duckdb")
+    assert [x[0] for x in want] == ["criteo_7", "criteo_9"]
+    assert found(lite, "", "sqlite") == want
+    duck.close()
+    for url, reader, prefix in servers:
+        db = reader()
+        try:
+            assert found(db, prefix, db.dialect) == want, url.split("@")[-1]
+        finally:
+            db.close()
 
 
 def test_target_urls(monkeypatch):
