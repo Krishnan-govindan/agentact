@@ -89,15 +89,49 @@ async def refresh_panel() -> None:
         )
         parsed = od.parse_records(i.text for i in items)
         records = [i.text for i in items if "JSON:" in i.text]
+        names = _campaign_names()
+
+        def card(rec) -> dict:
+            if rec.kind == "order":
+                text, warn = od.describe_order(rec, names), od.order_warning(rec)
+            elif rec.kind == "lesson":
+                text, warn = od.describe_lesson(rec), None
+            else:
+                text, warn = od.describe_constraint(rec, names), None
+            hist = parsed["history"].get(rec.id, [])
+            newest = next((h for h in hist if h["version"] == rec.version), {})
+            return {"id": rec.id, "kind": rec.kind, "version": rec.version, "text": text, "warning": warn,
+                    "said_by": newest.get("said_by", ""), "words": newest.get("words", ""), "when": rec.effective_from,
+                    "history": [h for h in hist if h["version"] != rec.version]}
+
+        def order_key(r):
+            return (r.kind != "order", r.kind != "constraint", int(r.id.split("-")[1]))
+
+        active = sorted([*parsed["orders"].values(), *parsed["constraints"].values(), *parsed["lessons"].values()],
+                        key=order_key)
         STATE["panel"] = {
             "orders": [o.model_dump() for o in parsed["orders"].values()],
             "constraints": [c.model_dump() for c in parsed["constraints"].values()],
             "lessons": [l.model_dump() for l in parsed["lessons"].values()],
+            "cards": [card(r) for r in active],
+            "cancelled": [card(r) for r in sorted(parsed["retired"].values(), key=order_key)],
             "records": records,
             "recalled_at": _now(),
         }
     except Exception as exc:
         bus.emit("memory", "panel recall failed", str(exc)[:160])
+
+
+def _campaign_names() -> dict:
+    """campaign id -> display name, from the demo warehouse and the live source's last overview."""
+    names = {}
+    try:
+        names.update({r["campaign_id"]: r["name"] for r in wh.select("SELECT campaign_id, name FROM campaigns")})
+    except Exception:
+        pass
+    for _t, rows in _OVERVIEW.values():
+        names.update({r["campaign_id"]: r["name"] for r in rows})
+    return names
 
 
 async def panel_loop() -> None:

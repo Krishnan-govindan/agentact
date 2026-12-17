@@ -127,6 +127,23 @@
   .semgrid select { text-transform: none; letter-spacing: 0; }
   .semview { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .semview span { flex: 1; }
+  .mcard { padding: 10px 12px; margin-bottom: 8px; border-radius: 12px; background: rgba(0,0,0,.22); border: 1px solid var(--line); border-left: 3px solid var(--intake); }
+  .mcard.lesson { border-left-color: var(--memory); } .mcard.constraint { border-left-color: var(--guard); }
+  .mcard.cancelled { opacity: .6; border-left-color: var(--system); }
+  .mtop { display: flex; gap: 6px; align-items: baseline; font-size: 13px; }
+  .mtop .ver { font-size: 11px; color: var(--muted); } .mtop .mkind { margin-left: auto; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .mtext { margin: 4px 0 2px; font-size: 14px; line-height: 1.45; }
+  .mwarn { display: inline-block; margin: 4px 0; padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; color: #fde68a; background: rgba(251,191,36,.16); border: 1px solid rgba(251,191,36,.5); }
+  .mmeta { font-size: 12px; color: var(--muted); }
+  .mhist, .msection { margin-top: 6px; font-size: 12px; color: var(--muted); } .mhist summary, .msection summary { cursor: pointer; }
+  .mhist div { padding: 3px 0 3px 10px; border-left: 2px solid var(--line); margin: 3px 0; }
+  .tick { margin-bottom: 8px; border-radius: 12px; background: rgba(255,255,255,.03); border: 1px solid var(--line); }
+  .tick > summary { cursor: pointer; padding: 9px 12px; font-weight: 700; list-style: none; }
+  .tick > summary::-webkit-details-marker { display: none; }
+  .tick > summary .tt { color: var(--muted); font-weight: 600; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .tick .tickbody { padding: 0 8px 6px; }
+  .ev .say { font-weight: 500; }
+  .ev details summary { font-size: 11px; }
   #toasts { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(560px, 92vw); pointer-events: none; }
   .toast { pointer-events: auto; padding: 12px 16px; border-radius: 14px; color: #fff; font-weight: 600; box-shadow: 0 14px 40px rgba(0,0,0,.45);
     background: rgba(17,24,39,.92); border: 1px solid rgba(255,255,255,.15); border-left: 6px solid var(--system); backdrop-filter: blur(10px);
@@ -374,6 +391,7 @@ async function refresh() {
   let s;
   try { s = await api("/state"); } catch (e) { $("tickStatus").textContent = "server unreachable"; return; }
   memoryOn = s.memory;
+  campNames = Object.fromEntries((s.campaigns || []).map(c => [c.campaign_id, c.name]));
   const demo = (s.source || "demo") === "demo";
   ["spike", "outage", "ingest", "reset"].forEach(id => $(id).hidden = !demo);
   $("dataBadge").textContent = demo ? "SYNTHETIC campaign data" : "Live data: " + s.source;
@@ -399,53 +417,178 @@ async function refresh() {
   }).join("");
 
   $("pending").innerHTML = s.pending.length ? s.pending.map(p => `<div class="pending">
-      <div class="what"><b>${esc(p.action_type)}</b> ${esc(p.campaign_id || "")} <span class="status">${esc(p.incident_id)} · ${esc(p.action_id)}</span>
-      <div class="why">${esc(p.reason)}</div></div>
+      <div class="what"><b>${esc(({pause_campaign: "Pause", resume_campaign: "Resume"})[p.action_type] || p.action_type.replace(/_/g, " "))}</b> ${esc(nm(p.campaign_id || ""))} <span class="status">${esc(p.incident_id)} · ${esc(p.action_id)}</span>
+      <div class="why">${esc(named(p.reason))}</div></div>
       <button class="primary" onclick="approve('${esc(p.action_id)}','yes')">Approve</button>
       <button class="danger" onclick="approve('${esc(p.action_id)}','no')">Reject</button></div>`).join("")
     : `<div class="empty">Nothing pending.</div>`;
   $("bulk").hidden = s.pending.length < 2;
 
-  const recs = s.panel.records || [];
-  $("recalledAt").textContent = s.panel.recalled_at ? "recalled " + s.panel.recalled_at.slice(11, 19) + " UTC" : "";
-  $("memory").innerHTML = recs.length ? recs.map(r => `<div class="rec">${esc(r).replace(/^(STANDING ORDER|LESSON|CONSTRAINT) ([A-Z]+-\d+)/, "<b>$1 $2</b>")}</div>`).join("")
-    : `<div class="empty">No orders or lessons in memory yet. Say one, or click <b>+ Add sample order</b>, then <b>⚡ Ingest live data</b>.</div>`;
+  const p = s.panel || {}, recs = p.records || [], cards = p.cards || [], gone = p.cancelled || [];
+  $("recalledAt").textContent = p.recalled_at ? "recalled " + localTime(p.recalled_at) : "";
+  $("memory").innerHTML = (cards.length ? cards.map(c => cardHTML(c, false)).join("")
+      : `<div class="empty">No orders or lessons in memory yet. Say one, or click <b>+ Add sample order</b>, then <b>⚡ Ingest live data</b>.</div>`) +
+    (gone.length ? `<details class="msection"><summary>Cancelled (${gone.length})</summary>${gone.map(c => cardHTML(c, true)).join("")}</details>` : "") +
+    (recs.length ? `<details class="msection"><summary>Show raw memory (${recs.length} Cognee records)</summary>${recs.map(r => `<div class="rec">${esc(r)}</div>`).join("")}</details>` : "");
 
   $("actions").innerHTML = s.recent.map(a => `<tr><td class="status">${esc(String(a.ts).slice(11, 19))}</td>
     <td>${esc(a.action_type)}</td><td>${esc(a.campaign_id || "")}</td><td>${esc(a.status)}</td>
     <td>${esc([a.order_id, a.lesson_id, a.incident_id].filter(Boolean).join(" · "))}</td></tr>`).join("");
 }
 
-const STEP_CHIP = (ev) => {
-  if (/^recall|MEMORY OFF|saved to memory|incident saved|improve|load-memory/.test(ev.step)) return '<span class="chip mem">memory</span>';
-  if (/diagnosis|verdicts|pattern|lesson matched|classified|BREACH|evaluate/.test(ev.step)) return '<span class="chip dec">decision</span>';
-  if (/paused|approval|email|slack|phone|DRY RUN|approved|rejected/.test(ev.step)) return '<span class="chip act">action</span>';
-  return "";
-};
+// ---- human-readable memory cards and timeline ----
+let campNames = {};
+const nm = id => campNames[id] || id;
+const fmt$ = v => "$" + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const localTime = ts => new Date(ts).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
+const localWhen = ts => ts ? new Date(ts).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) : "";
+const named = t => String(t).replace(/\b[a-z][a-z0-9]*_[a-z0-9_]+\b/g, m => campNames[m] || m);
+const METRIC = {cpa: "CPA", cpm: "CPM", cpc: "CPC", ctr: "CTR", cvr: "conversion rate", roas: "ROAS", conversions: "sales", spend: "spend", revenue: "revenue", clicks: "clicks"};
+const isMoney = m => ["cpa", "cpc", "cpm", "spend", "revenue"].includes(m);
+const saidBy = t => (t || "").replace(/^owner via (\w+).*$/, "you via $1") || "you";
+
+function cardHTML(c, cancelled) {
+  const hist = c.history || [];
+  return `<div class="mcard ${esc(c.kind)}${cancelled ? " cancelled" : ""}">
+    <div class="mtop"><b>${esc(c.id)}</b>${c.version > 1 ? `<span class="ver">v${c.version}</span>` : ""}<span class="mkind">${cancelled ? "cancelled " : ""}${esc(c.kind)}</span></div>
+    <div class="mtext">${esc(named(c.text))}</div>
+    ${c.warning ? `<div class="mwarn">⚠ ${esc(c.warning)}</div>` : ""}
+    <div class="mmeta">set by ${esc(saidBy(c.said_by))}${c.when ? ", " + esc(localWhen(c.when)) : ""}</div>
+    ${hist.length ? `<details class="mhist"><summary>History (${hist.length} earlier version${hist.length > 1 ? "s" : ""})</summary>${hist.map(h =>
+      `<div>v${h.version} · ${esc(localWhen(h.when))}${h.status !== "active" ? " · cancelled" : ""}<br>“${esc(h.words || "(no words recorded)")}”</div>`).join("")}</details>` : ""}
+  </div>`;
+}
+
+function parseBreaches(detail) {
+  const out = [], re = /(SO-[\w-]+):([\w.-]+) \((?:(\w+)=([\d.]+)|no conversions)\)/g; let m;
+  while ((m = re.exec(detail))) out.push({order: m[1], id: m[2], metric: m[3] || "cpa", value: m[4] ? Number(m[4]) : null});
+  return out;
+}
+function breachText(b) {
+  const o = (lastOrders || []).find(x => x.id === b.order), lab = METRIC[b.metric] || b.metric;
+  if (b.value == null) return `${nm(b.id)} spent with no conversions`;
+  const val = isMoney(b.metric) ? fmt$(b.value) : b.value;
+  return `${nm(b.id)} ${lab} ${val}` + (o ? ` ${o.op} ${isMoney(o.metric) ? fmt$(o.threshold) : o.threshold}` : "");
+}
+
+function sentence(ev) {
+  const d = ev.data || {}, x = ev.detail || "";
+  const ids = t => (String(t).match(/\b(SO|L|C)-\d+\b/g) || []);
+  switch (ev.agent + "|" + ev.step) {
+    case "watcher|recall standing_orders": { const o = ids(x.split("->")[1] || ""); return o.length ? `Recalled ${o.length} standing order${o.length > 1 ? "s" : ""} from memory (${o.join(", ")})` : "Recalled standing orders from memory: none on file"; }
+    case "watcher|recall semantics": return "Recalled the connection, column mapping and metric definitions from memory";
+    case "watcher|recall context": return "Recalled the metric definitions from memory";
+    case "watcher|evaluate": {
+      const m = x.match(/^(SO-\d+) v\d+ \((\w+) ([<>]=?) ([\d.]+) over (\d+)h\)(?: on \S+)?: (\d+)/);
+      if (!m) return named(x);
+      const n = Number(m[6]);
+      return `Checked ${m[1]} (${METRIC[m[2]] || m[2]} ${m[3]} ${isMoney(m[2]) ? fmt$(m[4]) : m[4]}, last ${m[5]} h): ${n ? n + " campaign" + (n > 1 ? "s" : "") + " over" : "all clear"}`;
+    }
+    case "watcher|BREACH": return "Flagged " + parseBreaches(x).map(breachText).join("; ");
+    case "watcher|cooldown": { const m = x.match(/ x (\S+)/); return `Skipped ${m ? nm(m[1]) : "a campaign"}: already acted on in the last 30 minutes`; }
+    case "watcher|idle": return /no standing orders/.test(x) ? "Found no standing orders to check" : named(x);
+    case "watcher|MEMORY OFF": return "Ran without memory: no orders, lessons or policies, so the naive rule applies (dry run)";
+    case "investigator|diagnostic SQL": return "Measured the scope: " + named(x.replace(/\(([^)]*)\)/, ""));
+    case "investigator|recall": { const l = ids(x).filter(i => i.startsWith("L-")); return `Recalled past incidents and lessons${l.length ? " (" + l.join(", ") + ")" : ""}`; }
+    case "investigator|pattern": return "Recognised the pattern: " + x.replace(/_/g, " ");
+    case "investigator|lesson matched": return "Matched lesson " + x.split(" ")[0] + " to this situation";
+    case "investigator|market check skipped": return "Skipped the market check (AIsa is off)";
+    case "investigator|diagnosis": {
+      const m = x.match(/^(\w+) \((\w+)\)/);
+      const l = d.lessons_applied && d.lessons_applied.length ? "; applying " + d.lessons_applied.join(", ") : "";
+      return m ? `Diagnosed a ${m[1]} problem (${m[2]} confidence)${l}` : named(x);
+    }
+    case "investigator|MEMORY OFF": return "Ran without memory: no incidents or lessons";
+    case "guard|recall": return "Recalled policies, past incidents and constraints";
+    case "guard|verdicts": { const v = d.verdicts || [], c = k => v.filter(z => z.decision === k).length; return `Allowed ${c("allow")}, held ${c("needs_approval")} for your approval, blocked ${c("block")}`; }
+    case "guard|MEMORY OFF": return "Allowed everything: no policies in memory";
+    case "actor|paused": return "Paused " + nm(x.split(" ")[0]);
+    case "actor|resumed": return "Resumed " + nm(x.split(" ")[0]);
+    case "actor|approval requested": return `Asked you to approve ${(x.match(/^(\d+)/) || [, "the"])[1]} action(s)`;
+    case "actor|email sent": return "Sent the email: " + x.replace(/\s*\(HTTP \d+\)/, "");
+    case "actor|email (stub)": return "Would send an email (email isn't configured)";
+    case "actor|slack (stub)": return "Would post to Slack (no Slack token)";
+    case "actor|slack sent": return "Posted the alert to Slack";
+    case "actor|phone call (stub)": return "Would call you (phone isn't configured)";
+    case "actor|phone call placed": return "Called you";
+    case "actor|incident saved": return "Saved " + x.split(" ")[0] + " to memory";
+    case "actor|summary": return "Closed " + x.split(":")[0];
+    case "actor|DRY RUN": return "Would " + named(x.replace(/; all actions:.*/, "")) + " (memory off, dry run)";
+    case "actor|approved": case "actor|rejected":
+      return (ev.step === "approved" ? "Approved: " : "Rejected: ") + named(x.split(": ").slice(1).join(": ").replace(/pause_campaign:/g, "pause "));
+    case "intake|heard": return "Heard “" + x.replace(/^\(\w+\)\s*/, "") + "”";
+    case "intake|classified": return "Understood: " + x.replace(/^\w+:\s*/, "");
+    case "intake|record": return "Wrote " + x.split(" ")[0];
+    case "intake|saved to memory": return "Saved " + x.split(" ")[0] + " to memory";
+    case "intake|rejected pending": return "Rejected the pending actions, citing " + (ids(x)[0] || "the lesson");
+    case "intake|answered": return "Answered: " + x;
+    case "intake|recall": return "Recalled what's in memory";
+    case "intake|improve": return "Improved memory with this conversation";
+    case "system|inject": return "Injected a " + x.split(":")[0].replace(/_/g, " ") + " into the synthetic data";
+    case "system|reset": return "Reset the demo data";
+    case "system|data changed": return "New data arrived: " + named(x);
+    case "memory|remember": return "Loading memory: " + x;
+    case "memory|load-memory done": return "Finished loading memory";
+  }
+  return ev.step.charAt(0).toUpperCase() + ev.step.slice(1) + (x ? ": " + named(x) : "");
+}
+
+function detailsHTML(ev) {
+  const d = ev.data || {};
+  let h = ev.detail ? `<pre>${esc(ev.detail)}</pre>` : "";
+  if (d.verdicts) h += `<ul class="verdicts">${d.verdicts.map(v => `<li><span class="${esc(v.decision)}"><b>${esc(v.decision.replace("_", " "))}</b></span> ${esc(named(v.action))}: ${esc(v.reasons.join("; "))}</li>`).join("")}</ul>`;
+  if (d.proposed && d.proposed.length) h += `<div class="status">proposed: ${esc(named(d.proposed.join(", ")))}</div>`;
+  if (d.similar && d.similar.length) h += `<div class="status">similar incidents: ${esc(d.similar.join(", "))}</div>`;
+  if (d.sql) h += `<pre>${esc(d.sql)}</pre>`;
+  if (d.record) h += `<pre>${esc(d.record)}</pre>`;
+  return h;
+}
 
 function renderEvent(ev, extraClass) {
   const div = document.createElement("div");
   const hot = /BREACH|diagnosis|verdicts|paused|approval|DRY RUN|saved to memory|incident saved|lesson matched|MEMORY OFF/.test(ev.step);
   div.className = "ev lane-" + ev.agent + (hot ? " hot" : "") + (extraClass ? " " + extraClass : "");
-  let extra = "";
-  if (ev.data && ev.data.verdicts) extra += `<ul class="verdicts">${ev.data.verdicts.map(v => `<li><span class="${esc(v.decision)}"><b>${esc(v.decision.replace("_", " "))}</b></span> ${esc(v.action)}: ${esc(v.reasons.join("; "))}</li>`).join("")}</ul>`;
-  if (ev.data && ev.data.lessons_applied && ev.data.lessons_applied.length) extra += `<div class="status">lessons applied: ${esc(ev.data.lessons_applied.join(", "))}${ev.data.similar && ev.data.similar.length ? " · similar incidents: " + esc(ev.data.similar.join(", ")) : ""}</div>`;
-  if (ev.data && ev.data.proposed && ev.data.proposed.length) extra += `<div class="status">proposed: ${esc(ev.data.proposed.join(", "))}</div>`;
-  if (ev.data && ev.data.sql) extra += `<details><summary>SQL</summary><pre>${esc(ev.data.sql)}</pre></details>`;
-  if (ev.data && ev.data.record) extra += `<details><summary>memory record</summary><pre>${esc(ev.data.record)}</pre></details>`;
-  div.innerHTML = `<div class="ts">${esc(ev.ts.slice(11, 19))}</div><div class="agent">${esc(ev.agent)}</div>
-    <div>${STEP_CHIP(ev)}<span class="step">${esc(ev.step)}</span> ${esc(ev.detail)}${extra}</div>`;
+  const det = detailsHTML(ev);
+  div.innerHTML = `<div class="ts">${esc(localTime(ev.ts))}</div><div class="agent">${esc(ev.agent)}</div>
+    <div><span class="say">${esc(sentence(ev))}</span>${det ? `<details><summary>details</summary>${det}</details>` : ""}</div>`;
   return div;
 }
 
 function show(div) {
   const tl = $("timeline");
   tl.prepend(div);
-  while (tl.children.length > 300) tl.lastChild.remove();
+  while (tl.children.length > 200) tl.lastChild.remove();
 }
 
-// Idle watcher ticks (no breach) collapse into one line that updates in place.
-let buffer = null, idleLine = null;
+// One header line per tick: breach -> Guard -> Actor.
+function tickHeader(g) {
+  const bits = [];
+  const orders = [...new Set(g.breaches.map(b => b.order))];
+  if (g.dry) bits.push("Memory off · " + g.dry);
+  else if (g.breaches.length) bits.push(`${orders.join(", ")} breach · ${g.breaches.slice(0, 2).map(breachText).join("; ")}${g.breaches.length > 2 ? ` +${g.breaches.length - 2} more` : ""}`);
+  else bits.push("Check");
+  if (g.guard) bits.push("Guard: " + g.guard);
+  if (g.actor.length) bits.push("Actor: " + [...new Set(g.actor)].join(", "));
+  return `<span class="tt">${esc(localTime(g.ts).slice(0, 5))}</span>${esc(bits.join(" → "))}`;
+}
+function noteForHeader(g, ev) {
+  const d = ev.data || {};
+  if (ev.step === "BREACH") g.breaches.push(...parseBreaches(ev.detail));
+  if (ev.step === "verdicts" && d.verdicts) {
+    const na = d.verdicts.filter(v => v.decision === "needs_approval"), bl = d.verdicts.filter(v => v.decision === "block");
+    const why = arr => [...new Set(arr.flatMap(v => v.reasons.join(" ").match(/\b(P-\d+|INC-\d+|L-\d+|C-\d+)\b/g) || []))].join(", ");
+    g.guard = na.length ? `needs approval (${why(na) || "policy"})` : bl.length ? `blocked ${bl.length} (${why(bl)})` : "allowed";
+  }
+  if (ev.agent === "actor") {
+    const map = {"paused": () => "paused " + nm(ev.detail.split(" ")[0]), "slack (stub)": () => "Slack alert (stub)", "slack sent": () => "Slack alert sent",
+      "email sent": () => "email sent", "email (stub)": () => "email (stub)", "phone call (stub)": () => "call (stub)", "phone call placed": () => "called you",
+      "approval requested": () => "asked for approval"};
+    if (map[ev.step]) g.actor.push(map[ev.step]());
+    if (ev.step === "DRY RUN") g.dry = named(ev.detail.replace(/; all actions:.*/, ""));
+  }
+}
+
+let group = null, idleLine = null;
 const PAGE_T0 = Date.now();
 function toast(agent, text, sub) {
   const d = document.createElement("div");
@@ -463,12 +606,11 @@ function toastFor(ev) {
     if (d.orders === 0) toast("system", "Data changed. No standing orders to check yet", "Tell me what to watch, or click + Add sample order");
     else toast("system", "Data changed", ev.detail);
   } else if (ev.step === "BREACH") {
-    const re = /(SO-[\w-]+):(\w+) \((?:cpa=([\d.]+)|no conversions)\)/g; let m;
-    while ((m = re.exec(ev.detail))) toast("watcher", `Underperforming: ${m[2]}`, m[3] ? `CPA $${m[3]} > $${threshold ?? 40} per ${m[1]}` : `no conversions while spending, per ${m[1]}`);
+    parseBreaches(ev.detail).forEach(b => toast("watcher", `Underperforming: ${nm(b.id)}`, breachText(b) + ` (${b.order})`));
   } else if (ev.step === "verdicts" && d.verdicts) {
     const na = d.verdicts.filter(v => v.decision === "needs_approval");
     if (na.length) toast("guard", `Needs your approval: ${na.length} action(s)`, na[0].reasons.join("; "));
-  } else if (ev.agent === "actor" && ev.step === "paused") toast("actor", `Paused ${ev.detail}`, "per the standing order");
+  } else if (ev.agent === "actor" && ev.step === "paused") toast("actor", `Paused ${nm(ev.detail.split(" ")[0])}`, "per the standing order");
   else if (ev.agent === "actor" && /^email/.test(ev.step)) toast("actor", "Tracking ticket email " + (ev.step.includes("stub") ? "(stub)" : "sent"), ev.detail);
   else if (ev.agent === "actor" && /^phone call/.test(ev.step)) toast("actor", "Calling the owner" + (ev.step.includes("stub") ? " (stub)" : ""), ev.detail);
   else if (ev.agent === "actor" && ev.step === "DRY RUN") toast("actor", "Memory OFF: dry run", ev.detail);
@@ -476,26 +618,41 @@ function toastFor(ev) {
 }
 function addEvent(ev) {
   try { toastFor(ev); } catch (e) {}
-  if (ev.agent === "team" && ev.step === "tick") { buffer = [ev]; return; }
-  if (buffer) {
-    if (ev.agent === "team" && ev.step === "quiet") {
-      const rec = buffer.find(e => e.step === "recall standing_orders");
-      const evals = buffer.filter(e => e.step === "evaluate").map(e => e.detail.split(":")[0]).join(", ");
-      const cool = buffer.filter(e => e.step === "cooldown").length;
-      const idleEv = {ts: ev.ts, agent: "watcher", step: "idle check",
-        detail: (rec ? "recalled " + rec.detail.split("->")[1].trim() : "no recall (memory off)") +
-                (evals ? "; evaluated " + evals : "") + (cool ? `; ${cool} in cooldown` : "") + "; no new breaches"};
-      const div = renderEvent(idleEv, "idle");
-      if (idleLine && idleLine.parentNode && $("timeline").firstChild === idleLine) idleLine.replaceWith(div); else show(div);
-      idleLine = div; buffer = null; return;
-    }
-    const busy = ev.agent !== "watcher";
-    buffer.push(ev);
-    if (busy || ev.step === "BREACH") { buffer.forEach(e => show(renderEvent(e))); buffer = null; idleLine = null; }
+  const teamwork = ["team", "watcher", "investigator", "guard", "actor"].includes(ev.agent);
+  if (ev.agent === "team" && ev.step === "tick") {
+    group = {ts: ev.ts, events: [], breaches: [], guard: "", actor: [], dry: "", el: null};
     return;
   }
-  idleLine = null;
-  show(renderEvent(ev));
+  if (group && teamwork) {
+    if (ev.agent === "team" && ev.step === "quiet" && !group.el) {
+      const rec = group.events.find(e => e.step === "recall standing_orders" || e.step === "recall semantics");
+      const cool = group.events.filter(e => e.step === "cooldown").length;
+      const idleEv = {ts: ev.ts, agent: "watcher", step: "idle check",
+        detail: (rec ? "checked " + (ids => ids.length ? ids.join(", ") : "memory")((rec.detail.match(/\bSO-\d+\b/g) || [])) : "checked (memory off)") +
+                (cool ? `; ${cool} in cooldown` : "") + "; nothing new"};
+      const div = renderEvent(idleEv, "idle");
+      div.querySelector(".say").textContent = "Watched: " + idleEv.detail;
+      if (idleLine && idleLine.parentNode && $("timeline").firstChild === idleLine) idleLine.replaceWith(div); else show(div);
+      idleLine = div; group = null; return;
+    }
+    group.events.push(ev);
+    noteForHeader(group, ev);
+    const interesting = ev.agent !== "watcher" || ev.step === "BREACH" || ev.step === "MEMORY OFF";
+    if (!group.el && interesting) {
+      const el = document.createElement("details");
+      el.className = "tick"; el.open = Date.parse(group.ts) >= PAGE_T0 - 3000;
+      el.innerHTML = `<summary></summary><div class="tickbody"></div>`;
+      group.events.forEach(e => el.querySelector(".tickbody").append(renderEvent(e)));
+      group.el = el; show(el); idleLine = null;
+    } else if (group.el) {
+      group.el.querySelector(".tickbody").append(renderEvent(ev));
+    }
+    if (group.el) group.el.querySelector("summary").innerHTML = tickHeader(group);
+    if ((ev.agent === "actor" && (ev.step === "summary" || ev.step === "DRY RUN")) || (ev.agent === "team" && ev.step === "quiet")) group = null;
+  } else {
+    idleLine = null;
+    show(renderEvent(ev));
+  }
   if (["actor", "intake", "system"].includes(ev.agent)) refresh();
   if (ev.agent === "intake" && ev.step === "saved to memory" && /semantics/.test(ev.detail)) {
     loadConnections(); if (/^V-/.test(ev.detail)) { loadViews(); toast("intake", "Chart added", "open the Dashboards tab"); }
@@ -635,8 +792,11 @@ async function loadSemantics() {
 loadConnections();
 setInterval(() => { if (!$("tab-dash").hidden) loadViews(); }, 30000);
 
-const es = new EventSource("/timeline");
-es.onmessage = (m) => addEvent(JSON.parse(m.data));
+(async () => {
+  try { await refresh(); } catch (e) {}
+  const es = new EventSource("/timeline");
+  es.onmessage = (m) => addEvent(JSON.parse(m.data));
+})();
 
 refresh();
 setInterval(refresh, 5000);

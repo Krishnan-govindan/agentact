@@ -17,7 +17,8 @@ MAX_TEXT = 2000
 SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
- "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "other",
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "retire" | "other",
+ "retire_ids": ["SO-2", ...] | null,
  "view": {{"title": "CPM by channel", "metric": "cpm", "by": "channel|campaign|objective|hour|day", "window_hours": 24, "chart": "bar|line"}} | null,
  "connection": "name" | null,
  "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false}} | null,
@@ -37,6 +38,8 @@ Rules:
 - lesson: a correction or explanation of what a situation means and what to do instead
   ("No. When every campaign drops to zero at once, that's broken tracking; don't pause, open a ticket and call me").
 - question: anything asking for information. approval: yes/no on a pending action.
+- retire: the owner cancels orders, constraints or lessons: "cancel SO-2", "stop watching SO-2", "forget L-1",
+  "delete the CPA order". retire_ids: the ids from the existing records (match a description to its id).
 - use_connection: switch data source, e.g. "use the ads database", "connect to ads_mcp", "go back to the demo".
   connection must be one of the available connections listed below.
 - define_metric: define or change a metric, e.g. "define CPM as spend per thousand impressions",
@@ -134,6 +137,8 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
 
     if intent == "simulate_data":
         return await _simulate_data(parsed)
+    if intent == "retire":
+        return await _retire(out.get("retire_ids") or [], parsed, text, channel, session_id)
     if intent in ("use_connection", "define_metric", "map_column", "define_view"):
         from .. import connect
 
@@ -173,7 +178,7 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
             o = dict(out.get("order") or {})
             rid = o.pop("replaces_id", None)
             prev = parsed["orders"].get(rid) if rid else None
-            o.update(id=rid if prev else od.next_id("SO", list(parsed["orders"]) + _all_ids(items, "SO")),
+            o.update(id=rid if prev else _new_id("SO", list(parsed["orders"]) + _all_ids(items, "SO")),
                      version=(prev.version + 1) if prev else 1, effective_from=now, kind="order")
             o["scope"] = {k: v for k, v in (o.get("scope") or {}).items() if v} | {"status": "active"}
             o["actions"] = [x for x in o.get("actions", []) if x in od.ACTIONS]
@@ -183,7 +188,7 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
             c = dict(out.get("constraint") or {})
             rid = c.pop("replaces_id", None)
             prev = parsed["constraints"].get(rid) if rid else None
-            c.update(id=rid if prev else od.next_id("C", list(parsed["constraints"]) + _all_ids(items, "C")),
+            c.update(id=rid if prev else _new_id("C", list(parsed["constraints"]) + _all_ids(items, "C")),
                      version=(prev.version + 1) if prev else 1, effective_from=now, kind="constraint")
             c["applies_to"] = {k: v for k, v in (c.get("applies_to") or {}).items() if v} | {"status": "active"}
             rec = od.Constraint.model_validate(c)
@@ -191,7 +196,7 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
         else:
             lz = dict(out.get("lesson") or {})
             meaning = lz.pop("meaning", "")
-            lz.update(id=od.next_id("L", list(parsed["lessons"]) + _all_ids(items, "L")), version=1,
+            lz.update(id=_new_id("L", list(parsed["lessons"]) + _all_ids(items, "L")), version=1,
                       effective_from=now, kind="lesson", learned_from=_latest_incident())
             lz["forbid"] = [x for x in lz.get("forbid", []) if x in od.ACTIONS]
             lz["do"] = [x for x in lz.get("do", []) if x in od.ACTIONS]
@@ -219,6 +224,17 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
         saved = f"Saved to memory as {rec.id}."
     reply = f"{readback} {saved}"
     return {"intent": intent, "reply": reply, "id": rec.id, "record": record}
+
+
+# Ids handed out by this process. Records are saved to memory in the background, so a
+# second order said before the first one lands must not get the same id.
+_ALLOCATED: set[str] = set()
+
+
+def _new_id(prefix: str, existing: list[str]) -> str:
+    rid = od.next_id(prefix, list(existing) + [i for i in _ALLOCATED if i.startswith(prefix + "-")])
+    _ALLOCATED.add(rid)
+    return rid
 
 
 def _all_ids(items: list[memory.Item], prefix: str) -> list[str]:
@@ -268,9 +284,41 @@ async def _simulate_data(parsed: dict) -> dict:
     return {"intent": "simulate_data", "reply": reply}
 
 
+async def _retire(ids: list, parsed: dict, text: str, channel: str, session_id: str) -> dict:
+    current = {**parsed["orders"], **parsed["constraints"], **parsed["lessons"]}
+    done, missing = [], []
+    for rid in [str(i).upper() for i in ids][:10]:
+        rec = current.get(rid)
+        if not rec:
+            missing.append(rid)
+            continue
+        record = od.retire_record(rec, text, channel, session_id, _now())
+        dataset = "lessons" if rec.kind == "lesson" else "standing_orders"
+        turn = f"Owner ({channel}): {text}\nAgentAct: cancelled {rid}."
+        await _store(record, dataset, turn, session_id, rid)
+        done.append(rid)
+    if done:
+        reply = f"Cancelled {', '.join(done)}. I've stopped checking {'it' if len(done) == 1 else 'them'}; the history stays in memory."
+    else:
+        reply = "I couldn't find an active order or lesson to cancel."
+    if missing:
+        reply += f" Not found or already cancelled: {', '.join(missing)}."
+    bus.emit("intake", "answered", reply)
+    return {"intent": "retire", "reply": reply, "ids": done}
+
+
 async def answer(question: str, session_id: str = "cli") -> dict:
-    """Recall over every dataset and answer, naming the sources."""
-    items = await memory.recall_items(question, memory.DATASETS, top_k=6)
+    """Recall over every dataset and answer, naming the sources.
+
+    Orders, constraints, lessons and semantics are recalled in full and filtered to the
+    newest version of each id (superseded and cancelled versions are left out), the same
+    rule the Watcher and the memory panel use.
+    """
+    versioned = ["standing_orders", "lessons", "semantics"]
+    items = await memory.recall_items(question, [d for d in memory.DATASETS if d not in versioned], top_k=6)
+    full = await memory.recall_items("standing orders, constraints, lessons, metrics and mappings", versioned, top_k=60)
+    keep = set(od.filter_current(i.text for i in full))
+    items += [i for i in full if i.text in keep and "JSON:" in i.text]
     bus.emit("intake", "recall", f"all datasets: {len(items)} records "
              f"({', '.join(sorted({i.dataset or '?' for i in items}))})")
     if not items:

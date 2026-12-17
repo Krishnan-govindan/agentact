@@ -79,29 +79,167 @@ class Lesson(BaseModel):
 _JSON_LINE = re.compile(r"^JSON:\s*(\{.*\})\s*$", re.M)
 
 
-def parse_records(texts: Iterable[str]) -> dict[str, dict]:
-    """Parse JSON lines from recalled records. Keeps the newest version per id.
+_MODELS = {"order": ("Order", "orders"), "constraint": ("Constraint", "constraints"), "lesson": ("Lesson", "lessons")}
+_WORDS = re.compile(r'^Words:\s*"(.*)"\s*$', re.M)
+_SAID = re.compile(r"^Said by:\s*(.+)$", re.M)
 
-    Returns {"orders": {id: Order}, "constraints": {...}, "lessons": {...},
-    "invalid": [str]}. Records without a valid JSON line are dropped.
+
+def _vkey(rec) -> tuple:
+    return (rec.version, rec.effective_from or "")
+
+
+def parse_records(texts: Iterable[str]) -> dict[str, dict]:
+    """Parse JSON lines from recalled records; the newest version of each id wins.
+
+    Returns {"orders", "constraints", "lessons"}: newest version per id that is
+    active; {"retired"}: ids whose newest version is retired (cancelled);
+    {"history"}: id -> every version seen, newest first, with the spoken words;
+    {"invalid"}: JSON lines that did not validate. Records without JSON are ignored.
     """
-    out = {"orders": {}, "constraints": {}, "lessons": {}, "invalid": []}
-    models = {"order": (Order, "orders"), "constraint": (Constraint, "constraints"), "lesson": (Lesson, "lessons")}
+    out = {"orders": {}, "constraints": {}, "lessons": {}, "retired": {}, "history": {}, "invalid": []}
+    newest: dict[str, tuple] = {}
     for text in texts:
         for m in _JSON_LINE.finditer(text or ""):
             try:
                 raw = json.loads(m.group(1))
-                model, key = models[raw.get("kind")]
-                rec = model.model_validate(raw)
+                cls_name, key = _MODELS[raw.get("kind")]
+                rec = globals()[cls_name].model_validate(raw)
             except (json.JSONDecodeError, KeyError, ValidationError, TypeError) as exc:
                 out["invalid"].append(f"{m.group(1)[:80]} ({type(exc).__name__})")
                 continue
-            prev = out[key].get(rec.id)
-            if prev is None or (rec.version, rec.effective_from or "") > (prev.version, prev.effective_from or ""):
-                out[key][rec.id] = rec
-    for key in ("orders", "constraints", "lessons"):
-        out[key] = {k: v for k, v in out[key].items() if v.status == "active"}
+            words = _WORDS.search(text or "")
+            said = _SAID.search(text or "")
+            hist = out["history"].setdefault(rec.id, {})
+            hist[_vkey(rec)] = {"version": rec.version, "when": rec.effective_from, "status": rec.status,
+                                "words": words.group(1) if words else "", "said_by": said.group(1) if said else ""}
+            if rec.id not in newest or _vkey(rec) > _vkey(newest[rec.id][0]):
+                newest[rec.id] = (rec, key)
+    for rid, (rec, key) in newest.items():
+        (out[key] if rec.status == "active" else out["retired"])[rid] = rec
+    out["history"] = {rid: [v for _, v in sorted(h.items(), key=lambda kv: kv[0], reverse=True)]
+                      for rid, h in out["history"].items()}
     return out
+
+
+def filter_current(texts: Iterable[str]) -> list[str]:
+    """Drop superseded versions (and cancelled records) so answers use only what is in force.
+
+    Any record whose JSON line has an id and version is kept only if it is the newest
+    version of that (kind, id) and is not retired. Records without such a line pass through.
+    """
+    texts = list(texts)
+    best: dict[tuple, tuple] = {}
+    meta: list = []
+    for t in texts:
+        m = _JSON_LINE.search(t or "")
+        raw = None
+        if m:
+            try:
+                raw = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                raw = None
+        if isinstance(raw, dict) and raw.get("id") and raw.get("kind"):
+            k = (raw["kind"], raw["id"])
+            v = (int(raw.get("version", 1)), raw.get("effective_from") or "")
+            meta.append((t, k, v, raw.get("status", "active")))
+            if k not in best or v > best[k][0]:
+                best[k] = (v, raw.get("status", "active"))
+        else:
+            meta.append((t, None, None, None))
+    keep = []
+    for t, k, v, status in meta:
+        if k is None or (best[k][0] == v and status not in ("retired", "inactive")):
+            keep.append(t)
+    return keep
+
+
+def retire_record(rec, words: str, channel: str, session_id: str, when: str) -> str:
+    """A new version of an order, constraint or lesson with status retired (cancelled)."""
+    gone = rec.model_copy(update={"version": rec.version + 1, "status": "retired", "effective_from": when})
+    label = {"order": "STANDING ORDER", "constraint": "CONSTRAINT", "lesson": "LESSON"}[rec.kind]
+    return (f"{label} {rec.id} · v{gone.version} · effective_from {when} · status retired (cancelled)\n"
+            f"Said by: owner via {channel} (session {session_id})\n"
+            f'Words: "{words}"\n'
+            f"JSON: {gone.model_dump_json(exclude_none=True)}")
+
+
+# ---- plain-English descriptions for the UI ------------------------------------
+
+_MONEY = {"cpa", "cpc", "cpm", "spend", "revenue"}
+_PCT = {"ctr", "cvr"}
+_METRIC_LABEL = {"cpa": "CPA", "cpc": "CPC", "cpm": "CPM", "ctr": "CTR", "cvr": "conversion rate",
+                 "roas": "ROAS", "spend": "spend", "conversions": "sales", "revenue": "revenue", "clicks": "clicks"}
+_OP = {">": "above", ">=": "at or above", "<": "below", "<=": "at or below"}
+_ACTION = {"pause_campaign": "pause the campaign", "resume_campaign": "resume the campaign",
+           "slack_alert": "send a Slack alert", "email_alert": "email you", "ticket_email": "email a tracking ticket",
+           "phone_call": "call you"}
+_FORBID = {"pause_campaign": "don't pause", "resume_campaign": "don't resume", "slack_alert": "no Slack alert",
+           "email_alert": "no email", "ticket_email": "no ticket", "phone_call": "no call"}
+HUMAN_PATTERNS = {
+    "all_active_zero_conversions_clicks_normal": "every active campaign drops to zero conversions while clicks stay normal",
+    "single_campaign_cpa_spike": "one campaign's CPA spikes while the rest stay normal",
+}
+
+
+def fmt_value(metric: str, v: float) -> str:
+    if metric in _MONEY:
+        return f"${v:,.2f}".replace(".00", "")
+    if metric in _PCT:
+        return f"{v * 100:.1f}%" if v < 1 else f"{v:g}%"
+    if metric == "roas":
+        return f"{v:g}x"
+    return f"{v:g}"
+
+
+def _join(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _scope(scope, names: dict) -> str:
+    if scope.campaign_id:
+        return names.get(scope.campaign_id, scope.campaign_id)
+    bits = []
+    if scope.objective:
+        bits.append(f"{scope.objective} campaigns")
+    if scope.channel:
+        bits.append(f"on {scope.channel.capitalize() if scope.channel != 'youtube' else 'YouTube'}")
+    return " ".join(bits) if bits else "active campaigns"
+
+
+def describe_order(o: "Order", names: dict | None = None) -> str:
+    acts = [_ACTION.get(a, a.replace("_", " ")) for a in o.actions]
+    do = (_join(acts)[0].upper() + _join(acts)[1:]) if acts else "Alert only"
+    w = o.window_hours
+    span = (f"{w // 24} day{'s' if w // 24 != 1 else ''}" if w >= 24 and w % 24 == 0
+            else f"{w} hour{'s' if w != 1 else ''}")
+    verb = "are" if o.metric in ("conversions", "clicks") else "is"
+    return (f"{do} when {_METRIC_LABEL.get(o.metric, o.metric)} {verb} {_OP[o.op]} {fmt_value(o.metric, o.threshold)} "
+            f"over the last {span} · {_scope(o.scope, names or {})}")
+
+
+def order_warning(o: "Order") -> str | None:
+    if o.metric in ("cpa", "cpc", "cpm") and o.op in ("<", "<=") and "pause_campaign" in o.actions:
+        return (f"Pauses cheap campaigns ({_METRIC_LABEL[o.metric]} below {fmt_value(o.metric, o.threshold)}): "
+                "did you mean above?")
+    return None
+
+
+def describe_lesson(l: "Lesson") -> str:
+    when = HUMAN_PATTERNS.get(l.pattern, l.pattern.replace("_", " "))
+    parts = []
+    if l.forbid:
+        parts.append(", ".join(_FORBID.get(a, "don't " + a.replace("_", " ")) for a in l.forbid))
+    if l.do:
+        parts.append(_join([_ACTION.get(a, a.replace("_", " ")) for a in l.do]))
+    tail = f" · overrides {', '.join(l.overrides)}" if l.overrides else ""
+    return f"When {when}: {'; '.join(parts) or 'note it'}{tail}"
+
+
+def describe_constraint(c: "Constraint", names: dict | None = None) -> str:
+    who = _scope(c.applies_to, names or {})
+    parts = [f"ask before you {_ACTION.get(a, a).replace('the campaign', '')}".strip() for a in c.require_approval_for]
+    parts += [f"never {_ACTION.get(a, a)}" for a in c.forbid]
+    return f"For {who}: {_join(parts) if parts else 'no limits'}"
 
 
 def next_id(prefix: str, existing: Iterable[str]) -> str:
