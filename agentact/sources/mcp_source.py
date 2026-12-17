@@ -1,51 +1,46 @@
 """Any MCP server as a data source: SQL through its query tool, actions through its tools.
 
-Configured by the admin in config/connections.yaml, e.g.
+Configured by the admin in config/connections.yaml (presets for every database
+family are in config/connections.example.yaml), e.g.
 
-  ads:
+  pg:
     type: mcp
-    transport: stdio                 # or http (streamable HTTP) with url:
-    command: python
-    args: ["-m", "agentact.mcp_servers.ads_sql"]
-    env: {ADS_DB_URL: "${ADS_DB_URL}"}
-    dialect: postgres
-    tools: {query: query, list_tables: list_tables, describe_table: describe_table}
-    query_arg: sql
-    actions: {pause_campaign: pause_campaign, resume_campaign: resume_campaign}
+    transport: stdio                 # or http (streamable HTTP) with url: and headers:
+    command: npx
+    args: ["-y", "@bytebase/dbhub@2.2.0", "--transport=stdio", "--config=config/dbhub/readonly.toml"]
+    env: {DBHUB_DSN: "${PG_URL}"}
+    dialect: postgres                # sqlglot dialect the SQL is written in
+    tools: {query: execute_sql}      # the server's SQL tool
+    query_arg: sql                   # its argument name
+    query_extra: {}                  # other fixed arguments (e.g. Neon's projectId)
+    schemas: [public]                # optional: which schemas/datasets to read
+    pass_env: [GOOGLE_APPLICATION_CREDENTIALS]   # copied through when set
+    actions: {pause_campaign: pause_campaign}    # optional writes, behind Guard
 
-Works with any MCP server that runs SQL (the official Postgres server's
-`query`, Supabase's `execute_sql`, BigQuery servers, ...) and with ad-platform
-servers that expose pause tools.
+The schema is read through the server's own list_tables/describe_table tools only
+when `tools:` names both (the bundled ads_sql server); otherwise through one
+catalog SELECT on the query tool (sources/catalog.py), which every SQL server can run.
+Results are parsed by sources/mcp_results.py, whatever the server's shape.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from . import MAX_ROWS, SourceError, guard_sql
+from . import MAX_ROWS, ROOT, SourceError, guard_sql
+from . import catalog, mcp_results
+
+_BASE_ENV = ("PATH", "HOME", "LANG", "PYTHONPATH", "TMPDIR", "USER")
+_LOG_MAX = 1_000_000  # bytes; the log rolls over to .1 past this
 
 
-def _rows_from_result(result) -> list[dict] | dict:
-    if getattr(result, "isError", False) or getattr(result, "is_error", False):
-        texts = [getattr(c, "text", "") for c in (result.content or [])]
-        raise SourceError("MCP tool error: " + " ".join(texts)[:300])
-    structured = getattr(result, "structuredContent", None) or getattr(result, "structured_content", None)
-    if structured:
-        data = structured.get("result", structured) if isinstance(structured, dict) else structured
-    else:
-        text = "".join(getattr(c, "text", "") for c in (result.content or []))
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return {"text": text}
-    if isinstance(data, dict) and "rows" in data:
-        return data["rows"]
-    return data
+def _log_dir() -> Path:
+    return Path(os.environ.get("AGENTACT_DATA_DIR") or ROOT / "data").resolve() / "logs"
 
 
 class MCPSource:
@@ -55,23 +50,34 @@ class MCPSource:
         self.dialect = cfg.get("dialect", "postgres")
         self.tools = {"query": "query", **(cfg.get("tools") or {})}
         self.query_arg = cfg.get("query_arg", "sql")
+        self.query_extra = dict(cfg.get("query_extra") or {})
         self.action_tools = cfg.get("actions") or {}
+        self.schemas = [s.strip() for x in (cfg.get("schemas") or []) for s in str(x).split(",") if s.strip()]
+        self.timeout = float(cfg.get("timeout", 60))
+        explicit = cfg.get("tools") or {}
+        self.schema_via = cfg.get("schema_from") or (
+            "tools" if "list_tables" in explicit and "describe_table" in explicit else "sql")
+        self.last_schema_rows = 0  # catalog rows read last time (doctor warns when a server cap may cut them)
 
     @asynccontextmanager
     async def _session(self):
         transport = self.cfg.get("transport", "stdio")
         if transport == "stdio":
-            env = {**{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "PYTHONPATH")},
-                   **{k: str(v) for k, v in (self.cfg.get("env") or {}).items()}}
+            # TZ=UTC: naive timestamps then mean UTC in DuckDB, ClickHouse local, etc. (cfg env may override)
+            env = {"TZ": "UTC", **{k: v for k, v in os.environ.items() if k in _BASE_ENV}}
+            env.update({k: os.environ[k] for k in self.cfg.get("pass_env") or [] if os.environ.get(k)})
+            env.update({k: str(v) for k, v in (self.cfg.get("env") or {}).items()})
             cmd = self.cfg["command"]
             if cmd in ("python", "python3"):
                 cmd = sys.executable  # the same interpreter (and venv) AgentAct runs in
-            params = StdioServerParameters(command=cmd, args=self.cfg.get("args", []),
-                                           env=env, cwd=self.cfg.get("cwd"))
-            async with stdio_client(params) as (read, write):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    yield session
+            params = StdioServerParameters(command=cmd, args=[str(a) for a in self.cfg.get("args", [])],
+                                           env=env, cwd=self.cfg.get("cwd") or str(ROOT))
+            # the server's own stderr (banners, warnings, errors) goes to data/logs/mcp-<name>.log
+            with self._open_log() as errlog:
+                async with stdio_client(params, errlog=errlog) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        yield session
         elif transport == "http":
             from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
@@ -85,33 +91,75 @@ class MCPSource:
         else:
             raise SourceError(f"unknown MCP transport {transport!r}")
 
+    @property
+    def log_path(self) -> Path:
+        return _log_dir() / f"mcp-{self.name}.log"
+
+    def _open_log(self):
+        path = self.log_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > _LOG_MAX:
+            path.replace(path.with_suffix(".log.1"))
+        return open(path, "a", encoding="utf-8")
+
+    def log_tail(self, lines: int = 8) -> str:
+        """The last lines the server wrote to stderr (what `cli doctor` shows on a failure)."""
+        try:
+            text = self.log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        except OSError:
+            return ""
+        return "\n".join(line[:200] for line in text[-lines:])
+
+    async def _payload(self, session, tool: str, args: dict):
+        res = await session.call_tool(tool, args, read_timeout_seconds=self.timeout)
+        return mcp_results.payload(res)
+
     async def _call(self, tool: str, args: dict):
         async with self._session() as s:
-            return _rows_from_result(await s.call_tool(tool, args, read_timeout_seconds=30))
+            return await self._payload(s, tool, args)
 
-    async def list_tools(self) -> list[str]:
+    def _query_args(self, sql: str) -> dict:
+        return {**self.query_extra, self.query_arg: sql}
+
+    async def tool_specs(self) -> list[dict]:
+        """Every tool the server offers, with its argument names (for `cli doctor`)."""
         async with self._session() as s:
             res = await s.list_tools()
-            return [t.name for t in res.tools]
+            return [{"name": t.name,
+                     "args": list(((getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {})
+                                   .get("properties") or {}))}
+                    for t in res.tools]
+
+    async def list_tools(self) -> list[str]:
+        return [t["name"] for t in await self.tool_specs()]
 
     async def schema(self) -> list[dict]:
-        tables = await self._call(self.tools.get("list_tables", "list_tables"), {})
-        if isinstance(tables, dict):
-            tables = tables.get("tables", [])
-        out = []
-        for t in tables[:50]:
-            name = t if isinstance(t, str) else t.get("table") or t.get("name")
-            cols = await self._call(self.tools.get("describe_table", "describe_table"), {"table": name})
-            if isinstance(cols, dict):
-                cols = cols.get("columns", [])
-            out.append({"table": name, "columns": cols})
+        if self.schema_via == "tools":
+            return await self._schema_from_tools()
+        sql = catalog.catalog_sql(self.dialect, self.schemas, self.cfg.get("catalog"))
+        async with self._session() as s:
+            rows = mcp_results.rows(await self._payload(s, self.tools["query"],
+                                                        self._query_args(guard_sql(sql, self.dialect))))
+        self.last_schema_rows = len(rows)
+        return catalog.tables_from_catalog(rows, self.dialect)[:200]
+
+    async def _schema_from_tools(self) -> list[dict]:
+        async with self._session() as s:
+            tables = await self._payload(s, self.tools["list_tables"], {})
+            if isinstance(tables, dict):
+                tables = tables.get("tables", [])
+            out = []
+            for t in tables[:50]:
+                name = t if isinstance(t, str) else t.get("table") or t.get("name")
+                cols = await self._payload(s, self.tools["describe_table"], {"table": name})
+                if isinstance(cols, dict):
+                    cols = cols.get("columns", [])
+                out.append({"table": name, "columns": cols})
         return out
 
     async def query(self, sql: str) -> list[dict]:
-        rows = await self._call(self.tools["query"], {self.query_arg: guard_sql(sql, self.dialect)})
-        if not isinstance(rows, list):
-            raise SourceError(f"query tool returned {type(rows).__name__}, expected rows")
-        return rows[:MAX_ROWS]
+        data = await self._call(self.tools["query"], self._query_args(guard_sql(sql, self.dialect)))
+        return mcp_results.rows(data)[:MAX_ROWS]
 
     def actions(self) -> list[str]:
         return list(self.action_tools)

@@ -1,14 +1,70 @@
-# Data connections. Copy to config/connections.yaml (gitignored) and edit.
+# Data connections. Copy to config/connections.yaml (gitignored) and keep the ones you use.
 # Only the admin defines connections here: an MCP connection starts a process,
 # so voice and memory can choose a connection but never define one.
-# Secrets come from .env through ${VAR}; never write them in this file.
+# Secrets come from .env through ${VAR} (or ${VAR:-default}); never write them in this file.
+#
+# Check any connection before using it:   python -m agentact.cli doctor <name>
+# See which ones are ready:               python -m agentact.cli connections
+#
+# Every MCP preset below is read-only twice over: AgentAct only sends a single SELECT
+# (parsed per dialect with sqlglot), and the server runs in its own read-only mode where it
+# has one. Still connect with a read-only database role: server modes are guardrails, not
+# permissions.
+#
+# Tested end to end (Dec 17, 2026): demo, ads_mcp, ads_postgres, clickhouse_playground, postgres, sqlite,
+# duckdb, and Google Toolbox on Postgres and SQLite. The others use the same servers and
+# parsers but need an account (or a running database) that was not available to test.
+
+x-dbhub: &dbhub                  # Bytebase DBHub: Postgres, MySQL, MariaDB, SQL Server, SQLite
+  type: mcp
+  transport: stdio
+  command: npx
+  args: ["-y", "@bytebase/dbhub@2.2.0", "--transport=stdio", "--config=config/dbhub/readonly.toml"]
+  tools: {query: execute_sql}
+  query_arg: sql
+
+x-clickhouse: &clickhouse        # ClickHouse's official server (read-only by default)
+  type: mcp
+  transport: stdio
+  command: uvx
+  args: ["mcp-clickhouse@0.10.0"]
+  dialect: clickhouse
+  tools: {query: run_query}
+  query_arg: query
+
+x-duckdb: &duckdb                # MotherDuck's server, for DuckDB files and MotherDuck
+  type: mcp
+  transport: stdio
+  command: uvx
+  dialect: duckdb
+  tools: {query: execute_query}
+  query_arg: sql
+
+x-toolbox: &toolbox              # Google's MCP Toolbox for Databases (prebuilt configs)
+  type: mcp
+  transport: stdio
+  command: npx
+  tools: {query: execute_sql}
+  query_arg: sql
+  timeout: 120
+  pass_env: [GOOGLE_APPLICATION_CREDENTIALS, CLOUDSDK_CONFIG]
 
 connections:
   demo:
     type: duckdb
     description: Built-in SYNTHETIC demo (4 campaigns, inject spike/outage)
 
-  # A real ads database through the bundled reference MCP server.
+  # ---- No sign-up: real public data -------------------------------------------------
+  clickhouse_playground:
+    <<: *clickhouse
+    description: Public ClickHouse SQL Playground (real data, read-only, no sign-up)
+    env: {CLICKHOUSE_HOST: sql-clickhouse.clickhouse.com, CLICKHOUSE_PORT: "8443",
+          CLICKHOUSE_USER: demo, CLICKHOUSE_PASSWORD: "", CLICKHOUSE_SECURE: "true"}
+    # The playground holds 100+ databases; read these (NYC taxi trips, UK house prices,
+    # Yandex.Metrica web analytics). Add others, e.g. github, stackoverflow, imdb, noaa.
+    schemas: [nyc_taxi, uk, metrica]
+
+  # ---- The bundled reference server (SYNTHETIC multi-channel ads DB, see docker-compose) ----
   ads_mcp:
     type: mcp
     description: Ads database via the bundled MCP server (Meta, Google, YouTube)
@@ -21,27 +77,117 @@ connections:
     query_arg: sql
     actions: {pause_campaign: pause_campaign, resume_campaign: resume_campaign}
 
-  # The same database directly (no MCP). Use a read-only role.
-  ads_postgres:
+  ads_postgres:                  # the same database directly (no MCP); use a read-only role
     type: postgres
     description: Ads database, direct Postgres (read-only)
     dsn_env: ADS_DB_URL
     schemas: [ads]
 
-  # Other MCP servers work the same way; map their tool names:
-  # warehouse_pg:
-  #   type: mcp
-  #   transport: stdio
-  #   command: npx
-  #   args: ["-y", "@modelcontextprotocol/server-postgres", "${WAREHOUSE_URL}"]
-  #   tools: {query: query}
-  # supabase:
-  #   type: mcp
-  #   transport: http
-  #   url: https://mcp.supabase.com/mcp?project_ref=${SUPABASE_PROJECT}
-  #   headers: {Authorization: "Bearer ${SUPABASE_TOKEN}"}
-  #   tools: {query: execute_sql}
-  #   query_arg: query
+  # ---- Postgres, MySQL, MariaDB, SQL Server, SQLite: one server (DBHub) -------------
+  # DSN formats: postgres://user:pass@host:5432/db?sslmode=require
+  #              mysql://user:pass@host:3306/db   mariadb://user:pass@host:3306/db
+  #              sqlserver://user:pass@host:1433/db?sslmode=disable
+  # Neon and Supabase are Postgres too: their connection strings work in POSTGRES_URL.
+  postgres:
+    <<: *dbhub
+    description: Postgres via DBHub (read-only)
+    env: {DBHUB_DSN: "${POSTGRES_URL}"}
+    dialect: postgres
+  mysql:
+    <<: *dbhub
+    description: MySQL via DBHub (read-only)
+    env: {DBHUB_DSN: "${MYSQL_URL}"}
+    dialect: mysql
+  mariadb:
+    <<: *dbhub
+    description: MariaDB via DBHub (read-only)
+    env: {DBHUB_DSN: "${MARIADB_URL}"}
+    dialect: mysql
+  sqlserver:
+    <<: *dbhub
+    description: SQL Server via DBHub (read-only)
+    env: {DBHUB_DSN: "${SQLSERVER_URL}"}
+    dialect: tsql
+  sqlite:
+    <<: *dbhub
+    description: A SQLite file via DBHub (read-only; SQLITE_PATH is an absolute path)
+    env: {DBHUB_DSN: "sqlite://${SQLITE_PATH}"}
+    dialect: sqlite
+
+  # ---- DuckDB and MotherDuck -----------------------------------------------------------
+  # The server pins DuckDB 1.5: a file written by a newer DuckDB needs
+  # ATTACH 'x.duckdb' (STORAGE_VERSION 'v1.5.0') when you create it.
+  duckdb:
+    <<: *duckdb
+    description: A DuckDB file via MotherDuck's server (read-only)
+    args: ["mcp-server-motherduck@1.1.1", "--db-path", "${DUCKDB_PATH}"]
+  motherduck:
+    <<: *duckdb
+    description: MotherDuck cloud DuckDB (read-only; includes the sample_data database)
+    args: ["mcp-server-motherduck@1.1.1", "--db-path", "md:", "--motherduck-saas-mode"]
+    env: {MOTHERDUCK_TOKEN: "${MOTHERDUCK_TOKEN}"}
+    # schemas: ["sample_data.*", "my_db.main"]   # catalog.* = a whole database
+
+  # ---- ClickHouse (your own) -----------------------------------------------------------
+  clickhouse:
+    <<: *clickhouse
+    description: Your ClickHouse via ClickHouse's server (read-only)
+    env: {CLICKHOUSE_HOST: "${CLICKHOUSE_HOST}", CLICKHOUSE_PORT: "${CLICKHOUSE_PORT:-8123}",
+          CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}", CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}",
+          CLICKHOUSE_SECURE: "${CLICKHOUSE_SECURE:-false}"}
+
+  # ---- Cloud warehouses: Google's MCP Toolbox --------------------------------------------
+  bigquery:                      # auth: gcloud auth application-default login (or a key file)
+    <<: *toolbox
+    description: BigQuery via Google's Toolbox (SELECT only, 10 GiB per-query cap)
+    args: ["-y", "@toolbox-sdk/server@1.20.0", "--prebuilt", "bigquery", "--stdio"]
+    env: {BIGQUERY_PROJECT: "${BIGQUERY_PROJECT}", BIGQUERY_READONLY: "true",
+          BIGQUERY_MAX_QUERY_RESULT_ROWS: "1000", BIGQUERY_MAXIMUM_BYTES_BILLED: "10737418240"}
+    dialect: bigquery
+    # Datasets to read (comma-separated). Default: Google's public GA4 sample shop (real,
+    # obfuscated). Queries are billed to BIGQUERY_PROJECT; the sandbox's free tier covers it.
+    schemas: ["${BIGQUERY_DATASETS:-bigquery-public-data.ga4_obfuscated_sample_ecommerce}"]
+  snowflake:
+    <<: *toolbox
+    description: Snowflake via Google's Toolbox (use a read-only role)
+    args: ["-y", "@toolbox-sdk/server@1.20.0", "--prebuilt", "snowflake", "--stdio"]
+    env: {SNOWFLAKE_ACCOUNT: "${SNOWFLAKE_ACCOUNT}", SNOWFLAKE_USER: "${SNOWFLAKE_USER}",
+          SNOWFLAKE_PASSWORD: "${SNOWFLAKE_PASSWORD}", SNOWFLAKE_DATABASE: "${SNOWFLAKE_DATABASE}",
+          SNOWFLAKE_SCHEMA: "${SNOWFLAKE_SCHEMA:-PUBLIC}", SNOWFLAKE_WAREHOUSE: "${SNOWFLAKE_WAREHOUSE}",
+          SNOWFLAKE_ROLE: "${SNOWFLAKE_ROLE:-PUBLIC}"}
+    dialect: snowflake
+  spanner:
+    <<: *toolbox
+    description: Spanner (GoogleSQL) via Google's Toolbox, read-only tool
+    args: ["-y", "@toolbox-sdk/server@1.20.0", "--prebuilt", "spanner", "--stdio"]
+    env: {SPANNER_PROJECT: "${SPANNER_PROJECT}", SPANNER_INSTANCE: "${SPANNER_INSTANCE}",
+          SPANNER_DATABASE: "${SPANNER_DATABASE}", SPANNER_DIALECT: googlesql}
+    tools: {query: execute_sql_readonly}
+    dialect: bigquery            # GoogleSQL; the catalog differs, hence:
+    catalog: spanner
+
+  # ---- Hosted Postgres through their own MCP servers ------------------------------------
+  supabase:                      # a personal access token from supabase.com/dashboard/account/tokens
+    type: mcp
+    description: Supabase via its MCP server (read-only, database tools only)
+    transport: http
+    url: "https://mcp.supabase.com/mcp?project_ref=${SUPABASE_PROJECT_REF}&read_only=true&features=database"
+    headers: {Authorization: "Bearer ${SUPABASE_ACCESS_TOKEN}"}
+    dialect: postgres
+    tools: {query: execute_sql}
+    query_arg: query
+    schemas: [public]
+  neon:                          # an API key from console.neon.tech
+    type: mcp
+    description: Neon via its MCP server (read-only transactions)
+    transport: http
+    url: "https://mcp.neon.tech/mcp?readonly=true&projectId=${NEON_PROJECT_ID}"
+    headers: {Authorization: "Bearer ${NEON_API_KEY}"}
+    dialect: postgres
+    tools: {query: run_sql}
+    query_arg: sql
+    query_extra: {projectId: "${NEON_PROJECT_ID}", databaseName: "${NEON_DATABASE:-neondb}"}
+    schemas: [public]
 
   # The bundled server over streamable HTTP (e.g. hosted next to the database):
   #   ADS_MCP_TOKEN=... python -m agentact.mcp_servers.ads_sql --http 8765

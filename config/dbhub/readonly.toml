@@ -1,0 +1,15 @@
+# DBHub (https://dbhub.ai) config used by the postgres/mysql/mariadb/sqlserver/sqlite
+# presets in config/connections.example.yaml. DBHub 2.x dropped --readonly; read-only
+# mode is set here. The connection string comes from the DBHUB_DSN env var, which
+# AgentAct fills from .env, so no secret is ever written in this file.
+# Read-only mode is a guardrail, not a permission boundary: connect with a read-only role.
+
+[[sources]]
+id = "db"
+dsn = "${DBHUB_DSN}"
+
+[[tools]]
+name = "execute_sql"
+source = "db"
+readonly = true
+max_rows = 1000

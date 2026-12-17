@@ -63,9 +63,12 @@ async def propose_mapping(name: str) -> sem.Mapping:
 
 
 async def use_connection(name: str, words: str = "") -> str:
-    names = [c["name"] for c in sources.describe_connections()]
-    if name not in names:
-        return f"I don't have a connection called {name!r}. Available: {', '.join(names)}."
+    conns = {c["name"]: c for c in sources.describe_connections()}
+    if name not in conns:
+        return f"I don't have a connection called {name!r}. Available: {', '.join(conns)}."
+    if conns[name]["missing"]:
+        return (f"{name} isn't set up yet: add {', '.join(conns[name]['missing'])} to .env and restart. "
+                f"Check it with: python -m agentact.cli doctor {name}")
     _, parsed = await current()
     rec = {"kind": "source_choice", "id": "SRC", "version": 1, "connection": name, "effective_from": _now()}
     await _save(f"SOURCE IN USE: connection {name} (said: \"{words[:200]}\")\nJSON: {json.dumps(rec)}", "SRC")

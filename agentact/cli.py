@@ -129,11 +129,39 @@ def cmd_sample_db(_a) -> None:
     print(sample_ads.build(dsn))
 
 
+def _load_env() -> None:
+    """Connections read ${VAR}s from the environment; the server gets .env through Cognee, the CLI here."""
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env", override=False)
+
+
 def cmd_connections(_a) -> None:
     from . import sources
 
+    _load_env()
+
     for c in sources.describe_connections():
-        print(f"{c['name']:16} {c['type']:9} {c['description']}")
+        state = "ready" if c["ready"] else "needs " + ", ".join(c["missing"])
+        print(f"{c['name']:22} {c['type']:7} {state:40} {c['description']}")
+
+
+def cmd_doctor(a) -> None:
+    import asyncio
+
+    from . import doctor, sources
+
+    _load_env()
+    names = [c["name"] for c in sources.describe_connections() if c["ready"]] if a.name == "all" else [a.name]
+    mark = {"ok": "✓", "warn": "!", "fail": "✗", "skip": "-"}
+    failed = False
+    for name in names:
+        print(f"\n{name}")
+        for c in asyncio.run(doctor.run(name)):
+            print(f"  {mark[c.status]} {c.name:16} {c.detail}")
+            failed |= c.status == "fail"
+    if failed:
+        sys.exit(1)
 
 
 def cmd_connect_test(a) -> None:
@@ -196,13 +224,16 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("sample-db", help="load the SYNTHETIC multi-channel ads DB into $ADS_DB_URL").set_defaults(fn=cmd_sample_db)
     sub.add_parser("connections", help="list connections from config/connections.yaml").set_defaults(fn=cmd_connections)
+    s = sub.add_parser("doctor", help="check a connection end to end (or 'all' ready ones) and say how to fix it")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("connect-test", help="list tables, run a query, prove writes are refused")
     s.add_argument("name")
     s.add_argument("--sql", default=None)
     s.set_defaults(fn=cmd_connect_test)
 
     args = p.parse_args(argv)
-    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test") and _server_running():
+    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor") and _server_running():
         sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
                  "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)
