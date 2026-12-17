@@ -297,14 +297,16 @@ async def _simulate_data(parsed: dict) -> dict:
         bus.emit("system", "data changed", f"a new hourly reading arrived for {info['new_rows']} campaigns",
                  orders=len(parsed["orders"]), over=info.get("over_40", []), source="intake")
         await team.tick()
-    rows = {r["campaign_id"]: r for r in simulate.cpa_last_2h()}
+    rows = {} if info.get("say") else {r["campaign_id"]: r for r in simulate.cpa_last_2h()}
     over = info.get("over_40", [])
     parts = []
     for cid in over:
         r = rows.get(cid, {})
         cpa = r.get("cpa")
         parts.append(f"{r.get('name', cid)} (CPA {'no conversions' if cpa is None else f'${cpa:.2f}'})")
-    if parts:
+    if info.get("say"):  # a connected source: the next replayed hour, or live data that needs no ingest
+        reply = info["say"]
+    elif parts:
         reply = (f"Ingested a new hour of synthetic data: {', '.join(parts)} "
                  f"{'is' if len(parts) == 1 else 'are'} over $40.")
     else:

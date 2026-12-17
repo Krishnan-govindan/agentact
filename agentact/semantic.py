@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Iterable, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from .sql_dialects import transpile as to_dialect
+from .sql_dialects import at, transpile as to_dialect
 
 MEASURES = ["spend", "impressions", "clicks", "conversions", "revenue"]
 _MONEY = {"spend", "revenue"}
@@ -317,6 +319,40 @@ def render_metric(mt: Metric, words: str) -> str:
             f'Said by: owner ("{words}")\nJSON: {mt.model_dump_json(exclude_none=True)}')
 
 
+@dataclass(frozen=True)
+class Clock:
+    """Where "now" is for one query.
+
+    Live (the default): the database's own clock, `date_trunc('hour', now())`.
+    Replay (replay.py): `now` is a fixed hour in the data's own time, worked out in Python in
+    UTC. Rows at or after it are hidden (they haven't "arrived" yet), and chart times move
+    forward by `shift_hours` so the newest replayed hour reads as the last full hour.
+    """
+    now: Optional[datetime] = None
+    shift_hours: int = 0
+
+    @property
+    def replay(self) -> bool:
+        return self.now is not None
+
+    def since(self, hours: int) -> str:
+        """SQL for "now minus N hours", the start of a window."""
+        if self.now is None:
+            return f"date_trunc('hour', now()) - INTERVAL '{int(hours)} hours'"
+        return at(self.now - timedelta(hours=int(hours)))
+
+    def arrived(self, col: str) -> list[str]:
+        """Conditions that keep a replay's not-yet-arrived rows out (none when live)."""
+        return [f"{col} < {at(self.now)}"] if self.now is not None else []
+
+    def shown(self, col: str) -> str:
+        """A time column as charts show it."""
+        return f"({col} + INTERVAL '{int(self.shift_hours)} hours')" if self.shift_hours else col
+
+
+LIVE = Clock()
+
+
 def _expr_sql(expr: str, mp: Mapping) -> str:
     def col(m):
         name = m.group(0)
@@ -345,11 +381,11 @@ def _dims(mp: Mapping) -> tuple[str, str, list[str]]:
     return frm, active, dims
 
 
-def compile_order(order, metric: Metric, mp: Mapping, dialect: str) -> str:
+def compile_order(order, metric: Metric, mp: Mapping, dialect: str, clock: Clock = LIVE) -> str:
     """Deterministic SQL: rows for active campaigns that trip the order's rule in its window."""
     frm, active, dims = _dims(mp)
     value = _expr_sql(metric.expr, mp)
-    where = [active, f"f.{mp.time} >= date_trunc('hour', now()) - INTERVAL '{int(order.window_hours)} hours'"]
+    where = [active, f"f.{mp.time} >= {clock.since(order.window_hours)}", *clock.arrived(f"f.{mp.time}")]
     scope = order.scope
     if scope.campaign_id:
         where.append(f"f.{mp.entity} = '{scope.campaign_id}'")
@@ -369,19 +405,20 @@ def compile_order(order, metric: Metric, mp: Mapping, dialect: str) -> str:
     return to_dialect(sql, dialect)
 
 
-def facts_sql(mp: Mapping, window: int, dialect: str) -> str:
+def facts_sql(mp: Mapping, window: int, dialect: str, clock: Clock = LIVE) -> str:
     """Per active campaign: window spend/clicks/conversions and clicks vs the prior 24 h."""
     frm, active, dims = _dims(mp)
     sp, cl, cv = (f"f.{mp.measures.get(k, k)}" for k in ("spend", "clicks", "conversions"))
     t = f"f.{mp.time}"
-    now = "date_trunc('hour', now())"
+    w, base = clock.since(window), clock.since(window + 24)
+    where = " AND ".join([active, f"{t} >= {base}", *clock.arrived(t)])
     sql = (f"SELECT {dims[0]}, {dims[2]},\n"
-           f"  SUM(CASE WHEN {t} >= {now} - INTERVAL '{window} hours' THEN {sp} ELSE 0 END) AS spend,\n"
-           f"  SUM(CASE WHEN {t} >= {now} - INTERVAL '{window} hours' THEN {cl} ELSE 0 END) AS clicks,\n"
-           f"  SUM(CASE WHEN {t} >= {now} - INTERVAL '{window} hours' THEN {cv} ELSE 0 END) AS conv,\n"
-           f"  SUM(CASE WHEN {t} < {now} - INTERVAL '{window} hours' AND {t} >= {now} - INTERVAL '{window + 24} hours'"
+           f"  SUM(CASE WHEN {t} >= {w} THEN {sp} ELSE 0 END) AS spend,\n"
+           f"  SUM(CASE WHEN {t} >= {w} THEN {cl} ELSE 0 END) AS clicks,\n"
+           f"  SUM(CASE WHEN {t} >= {w} THEN {cv} ELSE 0 END) AS conv,\n"
+           f"  SUM(CASE WHEN {t} < {w} AND {t} >= {base}"
            f" THEN {cl} ELSE 0 END) * {window} / 24.0 AS base_clicks\n"
-           f"FROM {frm}\nWHERE {active} AND {t} >= {now} - INTERVAL '{window + 24} hours'\nGROUP BY 1, 2")
+           f"FROM {frm}\nWHERE {where}\nGROUP BY 1, 2")
     return to_dialect(sql, dialect)
 
 
@@ -666,22 +703,23 @@ def _t(sql: str, dialect: str) -> str:
     return to_dialect(sql, dialect)
 
 
-def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str) -> str:
+def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str, clock: Clock = LIVE) -> str:
     """Every campaign with its status, window totals and the metric value (for the campaigns table)."""
     frm, _active, dims = _dims(mp)
     status = f"e.{mp.status_col}" if (mp.entity_table and mp.status_col) else "'active'"
     meas = [f"SUM(f.{mp.measures[m]}) AS {m}" for m in MEASURES if m in mp.measures]
+    where = " AND ".join([f"f.{mp.time} >= {clock.since(window)}", *clock.arrived(f"f.{mp.time}")])
     sql = (f"SELECT {', '.join(dims)}, {status} AS status, {', '.join(meas)}, "
            f"ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\nFROM {frm}\n"
-           f"WHERE f.{mp.time} >= date_trunc('hour', now()) - INTERVAL '{int(window)} hours'\n"
+           f"WHERE {where}\n"
            f"GROUP BY 1, 2, 3, 4, 5\nORDER BY 1")
     return _t(sql, dialect)
 
 
-def _label_sql(by: str, mp: Mapping) -> str:
+def _label_sql(by: str, mp: Mapping, clock: Clock = LIVE) -> str:
     ent = "e" if mp.entity_table else "f"
     if by in TIME_DIMS:
-        return f"date_trunc('{by}', f.{mp.time})"
+        return f"date_trunc('{by}', {clock.shown('f.' + mp.time)})"
     return {"campaign": (f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"),
             "channel": (f"{ent}.{mp.channel_col}" if mp.channel_col else "'all'"),
             "objective": (f"e.{mp.objective_col}" if mp.entity_table and mp.objective_col else "'all'"),
@@ -704,7 +742,7 @@ def _filters_sql(fl: Filters, mp: Mapping) -> list[str]:
     return out
 
 
-def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str) -> str:
+def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str, clock: Clock = LIVE) -> str:
     """One read-only SELECT: a label column, one m_<id> column per metric, the flag metric's
     value and a 0/1 `flagged` computed in SQL, and p_<id> columns for the previous period."""
     ids = [m for m in v.metrics if m in metrics]
@@ -712,17 +750,19 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str) -> 
         raise ValueError("none of this chart's metrics are defined yet")
     frm, _active, _ = _dims(mp)
     flag = v.flag if v.flag and v.flag.metric in metrics else None
-    label = _label_sql(v.by, mp)
+    label = _label_sql(v.by, mp, clock)
     cols = [f"{_expr_sql(metrics[m].expr, mp)} AS m_{m}" for m in ids]
     if flag:
         cols.append(f"{_expr_sql(metrics[flag.metric].expr, mp)} AS flag_value")
     filt = _filters_sql(v.filters, mp)
-    t, now, w = f"f.{mp.time}", "date_trunc('hour', now())", int(v.window_hours)
+    t, w = f"f.{mp.time}", int(v.window_hours)
 
     def period(start: int, end: int) -> str:
-        where = [f"{t} >= {now} - INTERVAL '{start} hours'"]
+        where = [f"{t} >= {clock.since(start)}"]
         if end:
-            where.append(f"{t} < {now} - INTERVAL '{end} hours'")
+            where.append(f"{t} < {clock.since(end)}")
+        else:
+            where += clock.arrived(t)
         group = "" if v.by == "total" else "\nGROUP BY 1"
         extra = f", MIN({t}) AS p_first" if end else ""  # how far back the previous period's data reaches
         return (f"SELECT {label} AS label, {', '.join(cols)}{extra}\nFROM {frm}\n"
@@ -741,7 +781,7 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str) -> 
         # 1 only when the previous period has data from (nearly) its start: a partial period
         # would turn "the 30 days before" into 5 days and show a fake +500%.
         tol = max(24, w // 10)
-        out.append(f"CASE WHEN prev.p_first <= {now} - INTERVAL '{2 * w - tol} hours' THEN 1 ELSE 0 END AS p_full")
+        out.append(f"CASE WHEN prev.p_first <= {clock.since(2 * w - tol)} THEN 1 ELSE 0 END AS p_full")
     order = "1" if v.by in TIME_DIMS else f"m_{ids[0]} DESC"
     sql = (f"WITH cur AS (\n{period(w, 0)}\n)" + (f", prev AS (\n{period(2 * w, w)}\n)" if compare else "")
            + f"\nSELECT {', '.join(out)}\nFROM cur" + (" LEFT JOIN prev ON prev.label = cur.label" if compare else "")

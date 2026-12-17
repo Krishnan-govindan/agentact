@@ -13,10 +13,25 @@ nodes are rewritten first:
 - Every dialect, Postgres included: a / b divides as doubles (integer division made CTR 0)
 
 "Now" is UTC wherever the database lets us say so.
+
+A replayed connection (see replay.py) doesn't use the database clock at all: its "now" is a
+fixed UTC hour worked out in Python and written `agentact_at('2026-11-20 13:00:00')`. Each
+dialect gets the text literal it compares exactly with any time column, so a session time
+zone that isn't UTC can't move the window:
+
+- Postgres, Redshift, DuckDB: '...+00'. An untyped literal takes the column's type; a column
+  without a time zone ignores the offset, a column with one uses it.
+- Snowflake, BigQuery (and Spanner, which uses it): '...+00:00'. Snowflake and Spanner would
+  otherwise read the text in America/Los_Angeles.
+- Oracle: TO_TIMESTAMP with an explicit format (a bare string depends on NLS settings).
+- SQL Server: 'YYYY-MM-DDTHH:MM:SS', the one text form DATETIME reads the same in every language.
+- SQLite, MySQL, MariaDB, ClickHouse: the plain text. SQLite compares it as text, so the data
+  must be stored as 'YYYY-MM-DD HH:MM:SS' (what `cli load-public` writes).
 """
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 import sqlglot
 from sqlglot import exp
@@ -168,11 +183,43 @@ def _rewrite(tree: exp.Expression, dialect: str) -> exp.Expression:
     return tree
 
 
+AT_FN = "agentact_at"
+
+
+def at(ts: datetime) -> str:
+    """A fixed UTC instant in semantic-layer SQL (naive datetimes are UTC)."""
+    return f"{AT_FN}('{ts:%Y-%m-%d %H:%M:%S}')"
+
+
+def _at_literal(text: str, dialect: str) -> exp.Expression:
+    if dialect in ("postgres", "postgresql", "redshift", "duckdb"):
+        return exp.Literal.string(text + "+00")
+    if dialect in ("snowflake", "bigquery"):
+        return exp.Literal.string(text + "+00:00")
+    if dialect == "oracle":
+        return _fn("TO_TIMESTAMP", text, "YYYY-MM-DD HH24:MI:SS")
+    if dialect == "tsql":
+        return exp.Literal.string(text.replace(" ", "T"))
+    return exp.Literal.string(text)
+
+
+def _fixed_instants(tree: exp.Expression, dialect: str) -> None:
+    for node in list(tree.find_all(exp.Anonymous)):
+        if str(node.this).lower() == AT_FN:
+            args = node.expressions
+            if len(args) != 1 or not isinstance(args[0], exp.Literal) or not args[0].is_string:
+                raise ValueError(f"{AT_FN} takes one 'YYYY-MM-DD HH:MM:SS' string")
+            text = args[0].name
+            datetime.strptime(text, "%Y-%m-%d %H:%M:%S")  # nothing else gets into the SQL
+            node.replace(_at_literal(text, dialect))
+
+
 def transpile(sql: str, dialect: str) -> str:
     """Postgres SQL (as the semantic layer writes it) in the target dialect."""
     dialect = (dialect or "postgres").lower()
     tree = sqlglot.parse_one(sql, read="postgres")
     _float_division(tree)
+    _fixed_instants(tree, dialect)
     if dialect in ("postgres", "postgresql"):
         return tree.sql(dialect="postgres")
     return _rewrite(tree, dialect).sql(dialect=dialect)

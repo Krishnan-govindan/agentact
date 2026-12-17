@@ -60,7 +60,8 @@ SQL Server; `main.ad_hourly` in DuckDB; `ad_hourly` in SQLite), one row per camp
 | `conversions` | orders attributed to Criteo, each counted once, at its last attributed impression |
 | `revenue` | cost-per-order earned on those orders |
 
-`dataset_info` holds the source, license, citation and these notes in the database itself.
+`dataset_info` holds the source, license, citation and these notes in the database itself,
+and tells AgentAct to replay the data (below).
 
 Read the numbers with these in mind:
 
@@ -72,6 +73,26 @@ Read the numbers with these in mind:
   hours their CPA is undefined (spend, no orders), which counts as over a CPA limit, so
   "CPA above 40 over two hours" trips about 420 of 675 campaigns. Use 24 hours or more:
   over 24 hours, about 110 campaigns have a CPA above 40.
+
+### Replay: old data that behaves live
+
+Criteo's month is history, but standing orders watch "the last two hours". So AgentAct replays
+it: it starts 14 days into the data (`REPLAY_HISTORY_DAYS` in `.env`), treats the newest
+replayed hour as the last full hour, and brings the next hour on every watcher tick (every
+`WATCH_INTERVAL_SECONDS`, 20 by default) and on every *"ingest some data"* (the **Next replayed
+hour** button). Orders, charts, the campaigns table and the Investigator all see the data up to
+that hour and nothing after it; chart times are shifted to today's clock. At the end of the
+data the replay starts over. The UI labels it **REPLAYED real data** with the hour it is on.
+
+- Nothing in the database changes: the replay is in the SQL AgentAct writes. "Now" for a
+  replayed connection is worked out in UTC by AgentAct, not taken from the database clock.
+- Where it is: `python -m agentact.cli replay postgres` (`--restart` starts it over; safe
+  while the server runs). The web endpoint `POST /replay` takes
+  `{"action": "next", "hours": 6}` or `{"action": "restart"}`.
+- Which connections replay: `replay: auto` (the default) replays only data that
+  `load-public` loaded (it finds `dataset_info`). Your own live data never replays unless you
+  set `replay: on` on its connection; `replay: off` turns it off.
+- "Tick now" re-checks the current hour without moving the replay.
 
 Then, in AgentAct: say *"use postgres"* (or duckdb, sqlite, ...), confirm the proposed mapping,
 and try *"show spend and CPA by day for the last 30 days"* or *"if any campaign's ROAS drops

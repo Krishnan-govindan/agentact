@@ -154,9 +154,12 @@ async def define_view(spec: dict, words: str = "", view_id: str | None = None, r
     return reply
 
 
-async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
+async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src, clock: sem.Clock | None = None) -> dict:
     """A view with its rows, units and SQL. Placeholder terms are re-resolved, so a chart
-    waiting for a definition fills in as soon as that metric exists."""
+    waiting for a definition fills in as soon as that metric exists. On a replayed
+    connection the rows stop at the replay hour and time labels read as real time."""
+    from . import replay
+
     metrics = parsed["metrics"]
     ids, missing = list(v.metrics), []
     for t in v.missing:
@@ -171,7 +174,8 @@ async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
         err = f"no table mapping for {name} yet"
     elif ids:
         try:
-            sql = sem.view_sql(v.model_copy(update={"metrics": ids}), mp, metrics, src.dialect)
+            clock = clock or await replay.clock(name, mp, src)
+            sql = sem.view_sql(v.model_copy(update={"metrics": ids}), mp, metrics, src.dialect, clock)
             rows = await src.query(sql)
         except Exception as exc:
             err = str(exc)[:200]
@@ -182,7 +186,8 @@ async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
             "names": {m: sem.short_name(metrics[m]) for m in shown},
             "better": {m: sem.better_of(metrics[m]) for m in shown},
             "flag_text": sem.describe_flag(v.flag, metrics) if v.flag and v.flag.metric in metrics else None,
-            "rows": rows, "error": err, "connection": name, "sql": sql}
+            "rows": rows, "error": err, "connection": name, "sql": sql,
+            "replayed": bool(clock and clock.replay)}
 
 
 async def view_data() -> list[dict]:
@@ -191,8 +196,11 @@ async def view_data() -> list[dict]:
     mp = parsed["mappings"].get(name)
     if not parsed["views"]:
         return []
+    from . import replay
+
     src = sources.get_source(name)
-    return [await _view_payload(v, parsed, name, mp, src)
+    clock = await replay.clock(name, mp, src) if mp else sem.LIVE
+    return [await _view_payload(v, parsed, name, mp, src, clock)
             for v in sorted(parsed["views"].values(), key=lambda x: int(x.id.split("-")[1]))]
 
 

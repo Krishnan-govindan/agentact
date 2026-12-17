@@ -186,6 +186,26 @@ def cmd_doctor(a) -> None:
         sys.exit(1)
 
 
+def cmd_replay(a) -> None:
+    """Where a replayed connection is, or start it over. Safe while the server runs: the server
+    reads the replay state on every query."""
+    from . import replay
+
+    _load_env()
+    if a.restart:
+        had = replay.restart(a.name)
+        print(f"{a.name}: replay starts over on the next check" if had else
+              f"{a.name}: no replay state yet (it starts on the first check of a replayed connection)")
+        return
+    state = replay._load(a.name)
+    print(f"{a.name}: replay mode {replay.mode(a.name)}")
+    if state:
+        print(f"  newest replayed hour: {state.get('cursor')} UTC (data time), table {state.get('table')}, "
+              f"started over {state.get('loops', 0)} time(s)")
+    else:
+        print("  no replay state yet")
+
+
 def cmd_connect_test(a) -> None:
     import asyncio
 
@@ -261,13 +281,18 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("doctor", help="check a connection end to end (or 'all' ready ones) and say how to fix it")
     s.add_argument("name")
     s.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("replay", help="show where a replayed connection is, or --restart it")
+    s.add_argument("name")
+    s.add_argument("--restart", action="store_true")
+    s.set_defaults(fn=cmd_replay)
     s = sub.add_parser("connect-test", help="list tables, run a query, prove writes are refused")
     s.add_argument("name")
     s.add_argument("--sql", default=None)
     s.set_defaults(fn=cmd_connect_test)
 
     args = p.parse_args(argv)
-    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor", "load-public") and _server_running():
+    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor", "load-public",
+                        "replay") and _server_running():
         sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
                  "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)

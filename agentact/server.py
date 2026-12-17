@@ -61,11 +61,54 @@ async def watch_loop() -> None:
             import random as _r
             await do_ingest(1 if _r.random() < 1 / 3 else 0, reason="live feed")
         elif STATE["auto_watch"] and not _tick_lock.locked():
+            await replay_step("watcher loop")  # on replayed data, the next hour arrives first
             await run_tick("watcher loop")
 
 
+async def replay_step(reason: str) -> tuple[str, dict | None]:
+    """On a replayed connection (see replay.py) the next hour of data arrives.
+    Returns (connection in use, the replay after the step, or None when it is live)."""
+    from . import connect, replay, sources
+
+    name, parsed = await connect.current()
+    mp = parsed["mappings"].get(name)
+    if name == "demo" or not mp:
+        return name, None
+    try:
+        st = await replay.advance(name, mp, sources.get_source(name))
+    except Exception as exc:
+        bus.emit("system", "replay error", f"{name}: {str(exc)[:200]}")
+        return name, None
+    if st:
+        _OVERVIEW.clear()
+        # the loop's steps go to the timeline quietly; an ingest someone asked for is "data changed"
+        step = "data changed" if reason.startswith("ingest") else "replay"
+        if step == "data changed":
+            await refresh_panel()
+        bus.emit("system", step, replay.describe_step(st), orders=len(STATE["panel"]["orders"]),
+                 replay=replay.public(st), source=reason)
+    return name, st
+
+
 async def do_ingest(n_bad: int | None = None, reason: str = "ingest", tick_now: bool = True) -> dict:
-    """New synthetic data arrives, the UI is told, and the team checks it right away."""
+    """New data arrives, the UI is told, and the team checks it right away. On the demo that is a
+    new hour of synthetic rows; on replayed data, the next replayed hour. Live data arrives by itself."""
+    from . import replay
+
+    name, st = await replay_step(reason)
+    if name != "demo":
+        if st:
+            info = {"new_rows": 0, "replay": replay.public(st),
+                    "say": f"The next hour of {st['short']} arrived (replayed real data, hour {st['hour']} "
+                           f"of {st['hours']}, shown as {st['shown_as']:%H:00} UTC)."}
+        else:
+            info = {"new_rows": 0, "say": f"{name} is live data: new rows arrive by themselves, so there is "
+                                          "nothing to ingest."}
+            bus.emit("system", "nothing to ingest", f"{name} is live data; checking it now", source=reason)
+        if not tick_now:
+            asyncio.get_running_loop().create_task(run_tick(reason))
+            return info
+        return {**info, "tick": await run_tick(reason)}
     info = simulate.ingest(n_bad)
     await refresh_panel()
     n_orders = len(STATE["panel"]["orders"])
@@ -129,7 +172,7 @@ def _campaign_names() -> dict:
         names.update({r["campaign_id"]: r["name"] for r in wh.select("SELECT campaign_id, name FROM campaigns")})
     except Exception:
         pass
-    for _t, rows in _OVERVIEW.values():
+    for _t, rows, _r in _OVERVIEW.values():
         names.update({r["campaign_id"]: r["name"] for r in rows})
     return names
 
@@ -391,6 +434,40 @@ async def load_memory(only: str | None = None):
     return {"started": True}
 
 
+class ReplayIn(BaseModel):
+    action: str = Field(pattern=r"^(next|restart)$")
+    hours: int = Field(default=1, ge=1, le=168)
+
+
+@app.post("/replay")
+async def replay_control(body: ReplayIn):
+    """Replayed data: jump ahead (the team checks right away) or start over."""
+    from . import connect, replay, sources
+
+    name, parsed = await connect.current()
+    mp = parsed["mappings"].get(name)
+    if name == "demo" or not mp:
+        raise HTTPException(400, f"{name} is not replayed data")
+    src = sources.get_source(name)
+    if body.action == "restart":
+        replay.restart(name)
+        st = await replay.status(name, mp, src)
+        if not st:
+            raise HTTPException(400, f"{name} is live data, not a replay")
+        _OVERVIEW.clear()
+        bus.emit("system", "replay", f"the replay of {st['short']} started over: " + replay.describe(st),
+                 replay=replay.public(st), source="restart")
+        return {"replay": replay.public(st)}
+    st = await replay.advance(name, mp, src, body.hours)
+    if not st:
+        raise HTTPException(400, f"{name} is live data, not a replay")
+    _OVERVIEW.clear()
+    bus.emit("system", "data changed", f"skipped ahead {body.hours} hour(s): " + replay.describe_step(st),
+             orders=len(STATE["panel"]["orders"]), replay=replay.public(st), source="replay")
+    asyncio.get_running_loop().create_task(run_tick("replay"))
+    return {"replay": replay.public(st)}
+
+
 class UseIn(BaseModel):
     name: str = Field(pattern=r"^[A-Za-z0-9_\-]{1,64}$")
 
@@ -497,38 +574,40 @@ async def views():
 _OVERVIEW: dict = {}
 
 
-async def _campaigns() -> tuple[str, list[dict]]:
-    """Campaign table rows from the connection in use (demo: the synthetic warehouse). Cached 15 s."""
+async def _campaigns() -> tuple[str, list[dict], dict | None]:
+    """Campaign table rows from the connection in use (demo: the synthetic warehouse), and its
+    replay (None when the data is live). Cached 15 s, and dropped whenever a replayed hour arrives."""
     import time as _time
 
-    from . import connect, semantic as sem, sources
+    from . import connect, replay, semantic as sem, sources
 
     name, parsed = await connect.current()
     if name == "demo":
-        return name, simulate.cpa_last_2h()
+        return name, simulate.cpa_last_2h(), None
     hit = _OVERVIEW.get(name)
     if hit and _time.monotonic() - hit[0] < 15:
-        return name, hit[1]
+        return name, hit[1], hit[2]
     mp = parsed["mappings"].get(name)
     if not mp:
-        return name, []
+        return name, [], None
     src = sources.get_source(name)
-    rows = await src.query(sem.overview_sql(mp, parsed["metrics"]["cpa"], 2, src.dialect))
+    st = await replay.status(name, mp, src)
+    rows = await src.query(sem.overview_sql(mp, parsed["metrics"]["cpa"], 2, src.dialect, replay.clock_of(st)))
     out = [{"campaign_id": r["campaign_id"], "name": r.get("name") or r["campaign_id"], "status": r.get("status"),
             "objective": r.get("objective"), "channel": r.get("channel"), "spend": round(r.get("spend") or 0, 2),
             "clicks": r.get("clicks") or 0, "conversions": r.get("conversions") or 0,
             "cpa": r.get("value")} for r in rows]
-    _OVERVIEW[name] = (_time.monotonic(), out)
-    return name, out
+    _OVERVIEW[name] = (_time.monotonic(), out, replay.public(st))
+    return name, out, replay.public(st)
 
 
 @app.get("/state")
 async def state():
     try:
-        source_name, camps = await _campaigns()
+        source_name, camps, replayed = await _campaigns()
     except Exception as exc:
         bus.emit("system", "source error", str(exc)[:200])
-        source_name, camps = "error", []
+        source_name, camps, replayed = "error", [], None
     pending = wh.select(
         """SELECT action_id, action_type, campaign_id, reason, incident_id, ts FROM actions_log
            WHERE status = 'needs_approval' AND ts > coalesce(
@@ -542,7 +621,7 @@ async def state():
         for c in camps:
             c["objective"] = objectives.get(c["campaign_id"])
     return json.loads(json.dumps({
-        "campaigns": camps, "source": source_name, "pending": pending, "recent": recent, "panel": STATE["panel"],
+        "campaigns": camps, "source": source_name, "replay": replayed, "pending": pending, "recent": recent, "panel": STATE["panel"],
         "memory": STATE["memory"], "auto_watch": STATE["auto_watch"], "live_feed": STATE["live_feed"],
         "tick_running": _tick_lock.locked(), "last_tick": STATE["last_tick"],
         "settings": {"email": get_settings().email_on, "slack": get_settings().slack_on,

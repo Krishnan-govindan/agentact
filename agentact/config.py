@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     # Watcher
     watch_interval_seconds: int = 20
     cooldown_minutes: int = 30
+    # Replay (public historical data played back hour by hour; see agentact/replay.py)
+    replay_history_days: int = 14
 
     # ElevenLabs
     elevenlabs_api_key: str = ""

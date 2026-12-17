@@ -409,9 +409,16 @@ async function refresh() {
   memoryOn = s.memory;
   campNames = Object.fromEntries((s.campaigns || []).map(c => [c.campaign_id, c.name]));
   const demo = (s.source || "demo") === "demo";
-  ["spike", "outage", "ingest", "reset"].forEach(id => $(id).hidden = !demo);
-  $("dataBadge").textContent = demo ? "SYNTHETIC campaign data" : "Live data: " + s.source;
-  $("campSub").textContent = demo ? "CPA over the last 2 hours, from SQL (SYNTHETIC demo)" : `CPA over the last 2 hours, live from ${s.source}`;
+  const rp = s.replay;  // replayed public data: the newest replayed hour reads as the last full hour
+  ["spike", "outage", "reset"].forEach(id => $(id).hidden = !demo);
+  $("ingest").hidden = !(demo || rp);
+  $("ingest").textContent = rp ? "⏭ Next replayed hour" : "⚡ Ingest live data";
+  $("dataBadge").textContent = demo ? "SYNTHETIC campaign data"
+    : rp ? `REPLAYED real data: ${rp.short} · hour ${rp.hour}/${rp.hours}` : "Live data: " + s.source;
+  $("dataBadge").title = rp ? rp.text + (rp.license ? ". License: " + rp.license : "") : "";
+  $("campSub").textContent = demo ? "CPA over the last 2 hours, from SQL (SYNTHETIC demo)"
+    : rp ? `CPA over the last 2 hours of REPLAYED data from ${s.source} (data from ${rp.cursor.slice(0, 13).replace("T", " ")}:00 UTC, shown as the last full hour)`
+    : `CPA over the last 2 hours, live from ${s.source}`;
   liveOn = !!s.live_feed;
   $("liveSwitch").classList.toggle("off", !liveOn);
   $("liveLabel").textContent = liveOn ? "Live feed ON" : "Live feed OFF";

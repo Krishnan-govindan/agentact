@@ -11,6 +11,12 @@
 # has one. Still connect with a read-only database role: server modes are guardrails, not
 # permissions.
 #
+# Replay (`replay: auto | on | off` on a connection, default auto): public data is old, so a
+# replayed connection plays it back hour by hour as if it were live. The newest replayed hour
+# reads as the last full hour, the watcher loop and "ingest" bring the next one, and the UI
+# labels it REPLAYED. auto replays only a dataset `cli load-public` loaded (it writes a
+# dataset_info table); your own live data never replays unless you set `replay: on`.
+#
 # Tested end to end (Dec 17, 2026): demo, ads_mcp, ads_postgres, clickhouse_playground, postgres, sqlite,
 # duckdb, and Google Toolbox on Postgres and SQLite. The others use the same servers and
 # parsers but need an account (or a running database) that was not available to test.

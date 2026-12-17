@@ -43,6 +43,7 @@ class WatchResult:
     source: object = None          # a connected Source when not on the demo
     source_name: str = "demo"
     mapping: object = None
+    clock: object = None           # where "now" is on that source (live, or a replay hour)
 
 
 def _in_cooldown(order_id: str, campaign_id: str) -> bool:
@@ -60,7 +61,7 @@ def _in_cooldown(order_id: str, campaign_id: str) -> bool:
 
 async def _watch_source(res: WatchResult, semp: dict) -> WatchResult:
     """Orders compiled through the semantic layer (Cognee) and run on the connected source."""
-    from .. import semantic as sem, sources
+    from .. import replay, semantic as sem, sources
 
     mp = semp["mappings"].get(res.source_name)
     bus.emit("watcher", "recall semantics", f"connection {res.source_name}; mapping "
@@ -74,13 +75,21 @@ async def _watch_source(res: WatchResult, semp: dict) -> WatchResult:
         bus.emit("watcher", "source error", str(exc))
         return res
     res.source, res.mapping = src, mp
+    try:
+        st = await replay.status(res.source_name, mp, src)
+    except Exception as exc:
+        bus.emit("watcher", "source error", f"{res.source_name}: {str(exc)[:200]}")
+        return res
+    res.clock = replay.clock_of(st)
+    if st:
+        bus.emit("watcher", "replay", replay.describe(st), replay=replay.public(st))
     for order in res.orders.values():
         metric = semp["metrics"].get(order.metric)
         if not metric:
             bus.emit("watcher", "skip order", f"{order.id}: metric '{order.metric}' is not defined; say 'define {order.metric} as ...'")
             continue
         try:
-            sql = sem.compile_order(order, metric, mp, src.dialect)
+            sql = sem.compile_order(order, metric, mp, src.dialect, res.clock)
             rows = await src.query(sql)
         except Exception as exc:
             bus.emit("watcher", "SQL error", f"{order.id} on {res.source_name}: {str(exc)[:200]}")
