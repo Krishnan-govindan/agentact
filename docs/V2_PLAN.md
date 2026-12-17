@@ -76,6 +76,22 @@ Built on the `v2` branch; `main` stays as the hackathon submission until it is m
 | E | UI connect panel (pick MCP/Postgres/demo, test, map) and voice-defined charts | connect, map and chart without editing a file |
 | F | Packaging: README quickstart, docker-compose (app + Postgres sample), LICENSE, CI with tests and Snyk | a fresh clone runs with `docker compose up` |
 
+## Next: call mode (phases I to M)
+
+Describe a dashboard on a client call, a board meeting or a team call, and the
+agent builds it live from the semantic layer. A pasted transcript, the browser
+mic or meeting-tab audio, and a meeting bot all feed one pipeline. Per-call
+roles (owner, analyst, guest) decide who can change definitions and who
+approves actions. Full plan: [CALL_MODE_PLAN.md](CALL_MODE_PLAN.md).
+
+| # | Builds | Check |
+|---|--------|-------|
+| I | Semantic layer foundation: metric units and synonyms, resolver, threshold normalization ("2%" → 0.02), View v2 (several metrics, filters, flag, previous period), 35 days of demo history | "Show spend and conversions by channel, last 30 days. Flag anything under 2%" makes one view, with the low-CVR channel flagged in SQL |
+| J | Calls, roles and presets; pasted transcripts; Listener agent; D-n dashboards; placeholder tiles | a sample client-call transcript builds D-1; a guest's redefinition stays a proposal |
+| K | Live mic and meeting-tab audio in ~8 s chunks | the tile appears within about 5 s of the chunk closing |
+| L | Meeting-bot webhook with speaker names | roles apply per named speaker |
+| M | Promote call definitions, flag → watch, action requests behind approval, `meetings` memory, recap email | after a restart, the last call's dashboard can be recalled; a guest's action waits for the owner |
+
 ## Out of scope for now
 
 Our own OAuth apps for Meta, Google and YouTube Ads. Users connect those

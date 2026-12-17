@@ -1,4 +1,4 @@
-"""SYNTHETIC campaign data: seed 48 hours, inject an incident, reset.
+"""SYNTHETIC campaign data: seed history (history_hours in campaigns.yaml), inject an incident, reset.
 
 All numbers here are synthetic and labeled that way in data cards and the UI.
 Rows end at the last complete hour, so the metric window
@@ -71,7 +71,7 @@ def _max_2h_cpa(rows: list[dict]) -> dict[str, float]:
 
 
 def reset() -> dict:
-    """Restore the baseline: 48 h of rows ending at the last full hour, all campaigns active."""
+    """Restore the baseline: history_hours of rows ending at the last full hour, all campaigns active."""
     cfg = load_config()
     seed = cfg["seed"]
     while True:

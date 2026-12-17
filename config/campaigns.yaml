@@ -9,7 +9,7 @@
 # seed must assert every campaign's baseline 2h CPA is < $36; if not, increment the seed and regenerate.
 company: "TikkaBurrito (synthetic demo data)"
 seed: 42
-history_hours: 48
+history_hours: 1488               # 62 days: "last 30 days" charts, compared with the 30 days before
 noise_pct: 0.05
 campaigns:
   - campaign_id: c_brand_google

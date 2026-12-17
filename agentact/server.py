@@ -420,7 +420,10 @@ async def semantics():
     from . import connect
 
     name, parsed = await connect.current()
-    return {"in_use": name, "metrics": [m.model_dump() for m in parsed["metrics"].values()],
+    from . import semantic as sem
+
+    return {"in_use": name,
+            "metrics": [{**m.model_dump(), "unit": sem.unit_of(m)} for m in parsed["metrics"].values()],
             "views": [v.model_dump() for v in parsed["views"].values()]}
 
 
@@ -429,6 +432,7 @@ class MetricIn(BaseModel):
     expr: str = Field(min_length=3, max_length=300)
     label: str = Field(default="", max_length=80)
     undefined_breaches: bool = False
+    unit: str | None = Field(default=None, pattern=r"^(currency|percent|count|ratio)$")
 
 
 class MapIn(BaseModel):
@@ -453,7 +457,8 @@ def _reply(fn):
 async def semantics_metric(body: MetricIn):
     from . import connect
 
-    return await _reply(connect.define_metric)(body.id, body.expr, body.label, body.undefined_breaches, "(web editor)")
+    return await _reply(connect.define_metric)(body.id, body.expr, body.label, body.undefined_breaches, "(web editor)",
+                                               unit=body.unit)
 
 
 @app.post("/semantics/map")

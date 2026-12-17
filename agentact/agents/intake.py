@@ -17,14 +17,19 @@ MAX_TEXT = 2000
 SYSTEM = f"""You are Intake for AgentAct, a team of agents that guards ad spend for its owner.
 Classify the owner's message and parse it. Reply with JSON only:
 {{
- "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "retire" | "other",
+ "intent": "new_order" | "constraint" | "lesson" | "question" | "approval" | "simulate_data" | "use_connection" | "define_metric" | "map_column" | "define_view" | "refine_view" | "retire" | "other",
  "retire_ids": ["SO-2", ...] | null,
- "view": {{"title": "CPM by channel", "metric": "cpm", "by": "channel|campaign|objective|hour|day", "window_hours": 24, "chart": "bar|line"}} | null,
+ "view": {{"title": null, "metrics": ["spend", "conversions"], "by": "channel", "window_hours": 720,
+          "chart": "bar|line|table|kpi" | null, "filters": {{"channel": null, "objective": null, "campaign_id": null}},
+          "flag": {{"metric": null, "op": "<", "threshold": 2, "threshold_unit": "percent"}} | null,
+          "compare": "previous_period" | null}} | null,
+ "view_id": "V-n" | null,
  "connection": "name" | null,
- "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false}} | null,
+ "metric_def": {{"id": "cpm", "label": "Cost per thousand impressions", "expr": "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", "undefined_breaches": false, "synonyms": []}} | null,
  "mapping": {{"role": "spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name", "column": "col"}} | null,
  "order": {{"metric": "cpa|cvr|ctr|spend|conversions|clicks", "scope": {{"campaign_id": null, "objective": null, "channel": null}},
-            "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "actions": [..], "replaces_id": null}} | null,
+            "window_hours": int, "op": ">|>=|<|<=", "threshold": number, "threshold_unit": "percent|currency|number",
+            "actions": [..], "replaces_id": null}} | null,
  "constraint": {{"applies_to": {{"campaign_id": null, "objective": null, "channel": null}},
                  "require_approval_for": [..], "forbid": [..], "replaces_id": null}} | null,
  "lesson": {{"pattern": "...", "meaning": "one sentence", "forbid": [..], "do": [..], "overrides": ["SO-n", ..]}} | null,
@@ -46,8 +51,24 @@ Rules:
   "ROAS is revenue divided by spend". expr may use ONLY spend, impressions, clicks, conversions, revenue,
   numbers, + - * / and SUM, NULLIF (always NULLIF the denominator). id is short lowercase (cpm, roas, cpa).
   undefined_breaches true only for cost-per metrics where zero conversions with spend should count as bad.
-- define_view: the owner asks to see/chart/plot a metric, e.g. "show CPM by channel for the last 24 hours as a
-  bar chart", "plot CPA by hour for today". metric is a metric id (cpa, cpm, ctr, roas, spend, conversions...).
+  synonyms: other words the owner used for this metric (e.g. ["blended CAC"]), else [].
+- define_view: the owner asks to see, show, chart, plot or compare data, e.g. "show CPM by channel for the last
+  24 hours", "show spend and conversions by channel, last 30 days, flag anything under 2%".
+  view.metrics: one entry per metric mentioned (at most 4), copying the owner's words for it (e.g. "spend",
+  "conversion rate", "qualified leads") or a known id (cpa, cpm, cpc, ctr, cvr, roas, spend, conversions, revenue,
+  clicks, impressions). Never replace an unknown metric with a different one: copy the words as said.
+  view.by: the breakdown as said (channel, platform, campaign, objective, hour, day, week) or "total" for one number.
+  view.window_hours: the period in hours (last 30 days = 720, last week = 168, today = 24); default 24.
+  view.filters: only when the owner limits the chart ("only Meta" -> channel "meta").
+  view.flag: when the owner asks to flag/highlight/mark values ("flag anything under 2%"). flag.metric: the metric
+  the owner named for the threshold, or null if they did not name one (do not guess it).
+  view.compare: "previous_period" when they ask to compare with last week/month/the period before.
+  view.chart only if the owner named a chart type; title null unless they named the chart.
+- refine_view: the owner changes a chart they just asked for ("actually make that 60 days", "add CTR to it",
+  "flag it under 3% instead", "split it by campaign"). Fill view with ONLY the fields that change; view_id only
+  if the owner said a chart id like V-2, else null (the newest chart is changed).
+- Thresholds (orders and flags): threshold is the number exactly as said ("2%" -> 2, "$40" -> 40) and
+  threshold_unit says how it was said: percent, currency or number. Code converts it.
 - map_column: the owner says which column holds something, e.g. "conversions are the purchases column".
 - simulate_data: the owner asks for new (fake, sample, random, live, raw) data to arrive: "ingest some data",
   "add fake data", "simulate new data", "make some campaigns underperform", "push data that meets the threshold".
@@ -139,7 +160,7 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
         return await _simulate_data(parsed)
     if intent == "retire":
         return await _retire(out.get("retire_ids") or [], parsed, text, channel, session_id)
-    if intent in ("use_connection", "define_metric", "map_column", "define_view"):
+    if intent in ("use_connection", "define_metric", "map_column", "define_view", "refine_view"):
         from .. import connect
 
         try:
@@ -147,13 +168,13 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
                 reply = await connect.use_connection(str(out.get("connection") or ""), text)
             elif intent == "define_metric":
                 md = out.get("metric_def") or {}
+                syn = [str(s)[:40] for s in (md.get("synonyms") or []) if isinstance(s, str)][:6]
                 reply = await connect.define_metric(str(md.get("id", "")).lower(), str(md.get("expr", "")),
-                                                    str(md.get("label", "")), bool(md.get("undefined_breaches")), text)
-            elif intent == "define_view":
-                vd = out.get("view") or {}
-                reply = await connect.define_view(str(vd.get("title", ""))[:120], str(vd.get("metric", "")).lower(),
-                                                  str(vd.get("by", "channel")), int(vd.get("window_hours") or 24),
-                                                  str(vd.get("chart", "bar")), text)
+                                                    str(md.get("label", "")), bool(md.get("undefined_breaches")), text,
+                                                    synonyms=syn)
+            elif intent in ("define_view", "refine_view"):
+                reply = await connect.define_view(out.get("view") or {}, text, view_id=out.get("view_id"),
+                                                  refine=intent == "refine_view")
             else:
                 mpd = out.get("mapping") or {}
                 reply = await connect.map_column(str(mpd.get("role", "")), str(mpd.get("column", "")), text)
@@ -182,6 +203,19 @@ async def handle(text: str, session_id: str = "cli", channel: str = "cli", backg
                      version=(prev.version + 1) if prev else 1, effective_from=now, kind="order")
             o["scope"] = {k: v for k, v in (o.get("scope") or {}).items() if v} | {"status": "active"}
             o["actions"] = [x for x in o.get("actions", []) if x in od.ACTIONS]
+            said_unit = o.pop("threshold_unit", None)
+            if o.get("threshold") is not None:
+                from .. import connect, semantic as sem
+
+                # "CVR under 2%" is stored as 0.02: percent metrics are fractions in SQL
+                _, sp = await connect.current()
+                mt = sp["metrics"].get(str(o.get("metric") or ""))
+                if mt is not None:
+                    try:
+                        o["threshold"] = sem.threshold_value(sem.unit_of(mt), float(o["threshold"]), said_unit)
+                    except ValueError as exc:
+                        return {"intent": intent, "reply": f"I understood it as {readback} but {exc} "
+                                f"({sem.short_name(mt)}); nothing was saved."}
             rec = od.Order.model_validate(o)
             record, dataset = od.render_order(rec, text, channel, session_id), "standing_orders"
         elif intent == "constraint":

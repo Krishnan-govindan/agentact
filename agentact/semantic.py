@@ -8,37 +8,71 @@ Records (dataset `semantics`, human text plus a JSON line, newest version wins):
             "active_value":"active","channel_col":"platform","objective_col":"objective",
             "measures":{"spend":"cost_usd","impressions":"impr","clicks":"clicks",
                         "conversions":"purchases","revenue":"purchase_value"}}
-  METRIC   {"kind":"metric","id":"cpm","expr":"SUM(spend) / NULLIF(SUM(impressions), 0) * 1000"}
+  METRIC   {"kind":"metric","id":"cpm","expr":"SUM(spend) / NULLIF(SUM(impressions), 0) * 1000",
+            "unit":"currency","better":"lower","synonyms":["cost per thousand impressions"]}
+  VIEW     {"kind":"view","id":"V-1","metrics":["spend","conversions"],"by":"channel","window_hours":720,
+            "flag":{"metric":"cvr","op":"<","threshold":0.02},"compare":"none","chart":"bar"}
 
 Metric expressions use business measures, never physical columns, so one
 definition works on every connected database. Orders compile to SQL from
 order + metric + mapping; sqlglot translates to the source's dialect.
+
+Words people say ("conversion rate", "by platform", "under 2%") resolve to
+metric ids, dimensions and normalized thresholds here, deterministically. A
+term that matches nothing stays unresolved: it is never guessed.
 """
 from __future__ import annotations
 
 import json
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Literal, Optional
 
 import sqlglot
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 MEASURES = ["spend", "impressions", "clicks", "conversions", "revenue"]
+_MONEY = {"spend", "revenue"}
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$")
 _EXPR_OK = re.compile(r"^[\sA-Za-z_().,/*+\-0-9]+$")
 _EXPR_WORDS = set(MEASURES) | {"SUM", "NULLIF", "AVG", "COUNT", "MIN", "MAX", "COALESCE"}
+_MID = r"^[a-z][a-z0-9_]{0,30}$"
+_TERM = re.compile(r"^[A-Za-z0-9 %'&/\-]{1,40}$")
+UNITS = ("currency", "percent", "count", "ratio")
 
+# id: (label, expression, undefined_breaches, unit, better, synonyms)
 DEFAULT_METRICS = {
-    "cpa": ("Cost per acquisition", "SUM(spend) / NULLIF(SUM(conversions), 0)", True),
-    "cpm": ("Cost per thousand impressions", "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", False),
-    "cpc": ("Cost per click", "SUM(spend) / NULLIF(SUM(clicks), 0)", False),
-    "ctr": ("Click-through rate", "SUM(clicks) / NULLIF(SUM(impressions), 0)", False),
-    "cvr": ("Conversion rate", "SUM(conversions) / NULLIF(SUM(clicks), 0)", False),
-    "roas": ("Return on ad spend", "SUM(revenue) / NULLIF(SUM(spend), 0)", False),
-    "spend": ("Spend", "SUM(spend)", False),
-    "conversions": ("Conversions (sales)", "SUM(conversions)", False),
-    "revenue": ("Revenue (sales value)", "SUM(revenue)", False),
+    "cpa": ("Cost per acquisition", "SUM(spend) / NULLIF(SUM(conversions), 0)", True, "currency", "lower",
+            ["cost per acquisition", "cost per conversion", "cost per purchase", "cost per sale"]),
+    "cpm": ("Cost per thousand impressions", "SUM(spend) / NULLIF(SUM(impressions), 0) * 1000", False,
+            "currency", "lower", ["cost per mille", "cost per thousand", "cost per thousand impressions"]),
+    "cpc": ("Cost per click", "SUM(spend) / NULLIF(SUM(clicks), 0)", False, "currency", "lower",
+            ["cost per click"]),
+    "ctr": ("Click-through rate", "SUM(clicks) / NULLIF(SUM(impressions), 0)", False, "percent", "higher",
+            ["click-through rate", "click through rate", "clickthrough rate"]),
+    "cvr": ("Conversion rate", "SUM(conversions) / NULLIF(SUM(clicks), 0)", False, "percent", "higher",
+            ["conversion rate", "conv rate", "cr"]),
+    "roas": ("Return on ad spend", "SUM(revenue) / NULLIF(SUM(spend), 0)", False, "ratio", "higher",
+             ["return on ad spend"]),
+    "spend": ("Spend", "SUM(spend)", False, "currency", None, ["cost", "ad spend", "amount spent", "spent"]),
+    "conversions": ("Conversions (sales)", "SUM(conversions)", False, "count", "higher",
+                    ["conversion", "sales", "purchases", "orders", "conv", "results"]),
+    "revenue": ("Revenue (sales value)", "SUM(revenue)", False, "currency", "higher",
+                ["sales value", "purchase value", "conversion value", "income"]),
+    "clicks": ("Clicks", "SUM(clicks)", False, "count", "higher", ["click"]),
+    "impressions": ("Impressions", "SUM(impressions)", False, "count", None, ["impr"]),
 }
+
+# Breakdowns a chart can use, and the words people say for them.
+DIMENSIONS = {
+    "channel": ["channel", "platform", "network", "ad platform", "source", "media"],
+    "campaign": ["campaign", "ad campaign"],
+    "objective": ["objective", "goal", "campaign type", "funnel stage"],
+    "hour": ["hour", "hourly"],
+    "day": ["day", "daily", "date", "day by day"],
+    "week": ["week", "weekly"],
+    "total": ["total", "overall", "all", "none", "everything", "kpi"],
+}
+TIME_DIMS = ("hour", "day", "week")
 
 
 def _ident(v: Optional[str]) -> Optional[str]:
@@ -95,6 +129,9 @@ class Metric(BaseModel):
     label: str = ""
     expr: str
     undefined_breaches: bool = False  # e.g. CPA with spend but no conversions counts as over
+    unit: Optional[str] = Field(default=None, pattern=r"^(currency|percent|count|ratio)$")
+    better: Optional[str] = Field(default=None, pattern=r"^(higher|lower)$")
+    synonyms: list[str] = Field(default_factory=list, max_length=12)
     effective_from: Optional[str] = None
 
     @field_validator("expr")
@@ -104,6 +141,17 @@ class Metric(BaseModel):
             raise ValueError("metric expressions may use only spend, impressions, clicks, conversions, "
                              "revenue, numbers, + - * / and SUM/NULLIF/AVG/COUNT/MIN/MAX/COALESCE")
         return v
+
+    @field_validator("synonyms")
+    @classmethod
+    def _safe_synonyms(cls, v):
+        out = []
+        for s in v:
+            s = str(s).strip()
+            if not _TERM.match(s):
+                raise ValueError(f"unsafe synonym {s!r}")
+            out.append(s)
+        return out
 
 
 _JSON_LINE = re.compile(r"^JSON:\s*(\{.*\})\s*$", re.M)
@@ -141,12 +189,116 @@ def parse(texts: Iterable[str]) -> dict:
 
 def default_metric_records() -> list[str]:
     recs = []
-    for mid, (label, expr, und) in DEFAULT_METRICS.items():
-        m = Metric(id=mid, label=label, expr=expr, undefined_breaches=und)
-        recs.append(f"METRIC {mid} · v1 · {label}\nDefinition: {expr}"
+    for mid, (label, expr, und, unit, better, syn) in DEFAULT_METRICS.items():
+        m = Metric(id=mid, label=label, expr=expr, undefined_breaches=und, unit=unit, better=better, synonyms=syn)
+        recs.append(f"METRIC {mid} · v1 · {label}\nDefinition: {expr}\nUnit: {unit}"
+                    + (f"\nAlso called: {', '.join(syn)}" if syn else "")
                     + ("\nWhen the denominator is zero but spend is positive, it counts as over any '>' threshold." if und else "")
                     + f"\nJSON: {m.model_dump_json(exclude_none=True)}")
     return recs
+
+
+# ---- units, words and thresholds ------------------------------------------------------------
+
+_RATIO = re.compile(r"^SUM\((\w+)\)/NULLIF\(SUM\((\w+)\),0\)(\*\d+(\.\d+)?)?$")
+_SINGLE = re.compile(r"^SUM\((\w+)\)$")
+
+
+def infer_unit(expr: str) -> str:
+    """Unit of a metric from its expression: money/count is currency, count/count is percent,
+    money/money is a ratio (ROAS), a plain SUM is currency or a count."""
+    e = re.sub(r"\s+", "", expr)
+    m = _RATIO.match(e)
+    if m:
+        num, den, mult = m.group(1), m.group(2), m.group(3)
+        if num in _MONEY and den not in _MONEY:
+            return "currency"
+        if num in _MONEY or den in _MONEY or mult:
+            return "ratio"
+        return "percent"
+    m = _SINGLE.match(e)
+    if m:
+        return "currency" if m.group(1) in _MONEY else "count"
+    return "ratio"
+
+
+def unit_of(m: Metric) -> str:
+    return m.unit or infer_unit(m.expr)
+
+
+def better_of(m: Metric) -> Optional[str]:
+    return m.better or (DEFAULT_METRICS[m.id][4] if m.id in DEFAULT_METRICS else None)
+
+
+def synonyms_of(m: Metric) -> list[str]:
+    return list(m.synonyms) + (DEFAULT_METRICS[m.id][5] if m.id in DEFAULT_METRICS else [])
+
+
+def short_name(m: Metric) -> str:
+    """CVR, CPA, ROAS for short ids; the label otherwise."""
+    if len(m.id) <= 4:
+        return m.id.upper()
+    return re.sub(r"\s*\(.*?\)", "", m.label or "").strip() or m.id.replace("_", " ").capitalize()
+
+
+def measures_in(expr: str) -> set[str]:
+    return set(re.findall(r"\b(" + "|".join(MEASURES) + r")\b", expr))
+
+
+def _norm(s: str) -> str:
+    words = re.sub(r"[^a-z0-9%]+", " ", str(s).lower()).split()
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words)
+
+
+def resolve_metric(term: str, metrics: dict[str, Metric]) -> Optional[str]:
+    """The metric id a word or phrase means, or None. Ids and labels win over synonyms. Never guesses."""
+    t = _norm(term or "")
+    if not t:
+        return None
+    for mid, m in metrics.items():
+        if t in {_norm(mid), _norm(mid.replace("_", " ")), _norm(m.label or "")}:
+            return mid
+    for mid, m in metrics.items():
+        if t in {_norm(s) for s in synonyms_of(m)}:
+            return mid
+    return None
+
+
+def resolve_dimension(term: str) -> Optional[str]:
+    t = re.sub(r"^(by|per|each|for each|across|over) ", "", _norm(term or ""))
+    for dim, words in DIMENSIONS.items():
+        if t in {_norm(w) for w in words}:
+            return dim
+    return None
+
+
+def threshold_value(unit: str, number: float, said: Optional[str] = None) -> float:
+    """A threshold as said ("2%", "$40", "3") in the metric's stored scale. Percent metrics are
+    stored as fractions, so "CVR under 2%" is 0.02. A unit that doesn't fit raises ValueError."""
+    said = (said or "number").lower()
+    number = float(number)
+    if said == "percent":
+        if unit in ("percent", "ratio"):
+            return number / 100
+        raise ValueError(f"a percentage doesn't fit a {unit} metric")
+    if said == "currency" and unit != "currency":
+        raise ValueError(f"a money amount doesn't fit a {unit} metric")
+    if unit == "percent" and number > 1:
+        return number / 100  # "CTR under 2" on a rate means 2%
+    return number
+
+
+def fmt_value(unit: str, v: Optional[float]) -> str:
+    if v is None:
+        return "n/a"
+    v = float(v)
+    if unit == "currency":
+        return f"${v:,.2f}".replace(".00", "")
+    if unit == "percent":
+        return f"{v * 100:.1f}%".replace(".0%", "%")
+    if unit == "ratio":
+        return f"{v:.2f}x"
+    return f"{v:,.0f}"
 
 
 def render_mapping(mp: Mapping, how: str) -> str:
@@ -241,21 +393,68 @@ DEMO_MAPPING = Mapping(
               "conversions": "conversions", "revenue": "revenue"})
 
 
+_FILTER_VALUE = re.compile(r"^[A-Za-z0-9_\- ]{1,64}$")
+
+
+class Flag(BaseModel):
+    """Highlight the rows where a metric crosses a threshold (checked in SQL, never by an LLM)."""
+    metric: str = Field(pattern=_MID)
+    op: Literal[">", ">=", "<", "<="]
+    threshold: float
+
+
+class Filters(BaseModel):
+    channel: Optional[str] = None
+    objective: Optional[str] = None
+    campaign_id: Optional[str] = None
+
+    @field_validator("channel", "objective", "campaign_id")
+    @classmethod
+    def _safe(cls, v):
+        if v is not None and not _FILTER_VALUE.match(v):
+            raise ValueError("unsafe filter value")
+        return v
+
+
 class View(BaseModel):
-    """A chart the owner asked for by voice, kept in Cognee."""
+    """A chart the owner asked for by voice, text or on a call, kept in Cognee.
+
+    v1 records had one `metric`; they parse as `metrics: [metric]`.
+    """
     id: str = Field(pattern=r"^V-\d{1,4}$")
     kind: str = "view"
     version: int = 1
     title: str = Field(max_length=120)
-    metric: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
-    by: str = Field(pattern=r"^(channel|campaign|objective|hour|day)$")
+    metrics: list[str] = Field(default_factory=list, max_length=4)
+    metric: Optional[str] = Field(default=None, pattern=_MID)  # first metric, kept for v1 readers
+    by: str = Field(default="channel", pattern=r"^(channel|campaign|objective|hour|day|week|total)$")
     window_hours: int = Field(ge=1, le=24 * 90)
-    chart: str = Field(default="bar", pattern=r"^(bar|line)$")
-    status: str = "active"
+    chart: str = Field(default="bar", pattern=r"^(bar|line|table|kpi)$")
+    filters: Filters = Field(default_factory=Filters)
+    flag: Optional[Flag] = None
+    compare: Literal["none", "previous_period"] = "none"
+    dashboard: Optional[str] = Field(default=None, pattern=r"^D-\d{1,4}$")
+    status: Literal["active", "needs_definition", "retired"] = "active"
+    missing: list[str] = Field(default_factory=list, max_length=6)  # words said that match no metric yet
     effective_from: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.metrics and self.metric:
+            self.metrics = [self.metric]
+        for m in self.metrics:
+            if not re.match(_MID, m):
+                raise ValueError(f"bad metric id {m!r}")
+        self.metric = self.metrics[0] if self.metrics else None
+        for t in self.missing:
+            if not _TERM.match(t):
+                raise ValueError(f"unsafe term {t!r}")
+        if not self.metrics and not self.missing and self.status != "retired":
+            raise ValueError("a chart needs at least one metric")
+        return self
 
-def parse_views(texts: Iterable[str]) -> dict[str, View]:
+
+def parse_views(texts: Iterable[str], include_retired: bool = False) -> dict[str, View]:
     out: dict[str, View] = {}
     for text in texts:
         for m in _JSON_LINE.finditer(text or ""):
@@ -269,12 +468,197 @@ def parse_views(texts: Iterable[str]) -> dict[str, View]:
             prev = out.get(v.id)
             if prev is None or (v.version, v.effective_from or "") > (prev.version, prev.effective_from or ""):
                 out[v.id] = v
-    return {k: v for k, v in out.items() if v.status == "active"}
+    return out if include_retired else {k: v for k, v in out.items() if v.status in ("active", "needs_definition")}
 
 
-def render_view(v: View, words: str) -> str:
-    return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {v.metric} by {v.by} over the last {v.window_hours} h "
-            f"as a {v.chart} chart.\nSaid by: owner (\"{words[:200]}\")\nJSON: {v.model_dump_json(exclude_none=True)}")
+def _span(hours: int) -> str:
+    if hours % 24 == 0:
+        d = hours // 24
+        return f"{d} day{'s' if d != 1 else ''}"
+    return f"{hours} hour{'s' if hours != 1 else ''}"
+
+
+_OPWORD = {"<": "under", "<=": "at or under", ">": "over", ">=": "at or over"}
+
+
+def describe_flag(f: Flag, metrics: Optional[dict] = None) -> str:
+    m = (metrics or {}).get(f.metric)
+    name, unit = (short_name(m), unit_of(m)) if m else (f.metric.upper(), "ratio")
+    return f"{name} {_OPWORD[f.op]} {fmt_value(unit, f.threshold)}"
+
+
+def describe_view(v: View, metrics: Optional[dict] = None) -> str:
+    """Plain words: 'spend and conversions by channel over the last 30 days, flagging CVR under 2%'."""
+    def spoken(n: str) -> str:
+        return n if n.isupper() else n[:1].lower() + n[1:]
+
+    names = [spoken(short_name(metrics[m])) if metrics and m in metrics else m for m in v.metrics]
+    names += [f"'{t}'" for t in v.missing]
+    what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    by = "" if v.by == "total" else f" by {v.by}"
+    out = f"{what}{by} over the last {_span(v.window_hours)}"
+    filt = [f"{k.replace('_id', '')} {val}" for k, val in v.filters.model_dump(exclude_none=True).items()]
+    if filt:
+        out += f", only {', '.join(filt)}"
+    if v.flag:
+        out += f", flagging {describe_flag(v.flag, metrics)}"
+    if v.compare == "previous_period":
+        out += ", compared with the period before"
+    return out
+
+
+def render_view(v: View, words: str, metrics: Optional[dict] = None) -> str:
+    state = "" if v.status == "active" else f"\nStatus: {v.status}" + (
+        f" (no definition yet for: {', '.join(v.missing)})" if v.missing else "")
+    return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {describe_view(v, metrics)} as a {v.chart} chart."
+            f"{state}\nSaid by: owner (\"{words[:200]}\")\nJSON: {v.model_dump_json(exclude_none=True)}")
+
+
+# ---- from what was said to a view ------------------------------------------------------------
+
+def resolve_flag(flag: dict, view_metrics: list[str], metrics: dict[str, Metric]) -> tuple[Optional[Flag], str]:
+    """Turn {"metric": word|None, "op", "threshold", "threshold_unit"} into a Flag.
+
+    A named metric is used when its unit fits the threshold. Otherwise the metric is
+    inferred from the unit ("2%" can only be a percent metric): a metric already on the
+    chart first, then the one sharing the most measures with the chart's metrics
+    (spend and conversions → CVR, not CTR). The note says what was assumed, or asks.
+    """
+    op = flag.get("op")
+    if op not in _OPWORD or flag.get("threshold") is None:
+        return None, "I didn't catch the flag's threshold, so nothing is flagged."
+    number, said = float(flag["threshold"]), flag.get("threshold_unit")
+    word = str(flag.get("metric") or "").strip()
+    named = resolve_metric(word, metrics) if word else None
+
+    def fits(mid: str) -> bool:
+        try:
+            threshold_value(unit_of(metrics[mid]), number, said)
+            return True
+        except ValueError:
+            return False
+
+    def make(mid: str, note: str = "") -> tuple[Flag, str]:
+        return Flag(metric=mid, op=op, threshold=threshold_value(unit_of(metrics[mid]), number, said)), note
+
+    if named and fits(named):
+        return make(named)
+    if word and not named:
+        return None, f"I don't have a definition for '{word}', so nothing is flagged yet."
+    said_unit = (said or "number").lower()
+    want = {"percent": ("percent",), "currency": ("currency",)}.get(said_unit)
+    if want is None:  # a bare number: it can only mean the chart's one metric
+        if len(view_metrics) == 1 and fits(view_metrics[0]):
+            return make(view_metrics[0])
+        return None, "Which metric should the flag check? Say, for example, 'flag CPA over $40'."
+    cands = [mid for mid in metrics if unit_of(metrics[mid]) in want]
+    on_chart = [m for m in view_metrics if m in cands]
+    if len(on_chart) == 1:
+        return make(on_chart[0])
+    pool = on_chart or cands
+    shown = set().union(*(measures_in(metrics[m].expr) for m in view_metrics if m in metrics)) if view_metrics else set()
+    scored = sorted(((len(measures_in(metrics[m].expr) & shown), m) for m in pool), reverse=True)
+    if scored and scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        pick = scored[0][1]
+        others = [short_name(metrics[m]) for _, m in scored[1:]]
+        thr = fmt_value(unit_of(metrics[pick]), threshold_value(unit_of(metrics[pick]), number, said))
+        note = f"I read that as {short_name(metrics[pick])} {_OPWORD[op]} {thr}"
+        note += f"; say {' or '.join(others)} if you meant that instead." if others else "."
+        return make(pick, note)
+    names = " or ".join(short_name(metrics[m]) for m in pool) or "a metric"
+    return None, f"Which metric should be flagged: {names}? Nothing is flagged yet."
+
+
+def default_chart(by: str, n_metrics: int = 1) -> str:
+    if by in TIME_DIMS:
+        return "line"
+    if by == "total":
+        return "kpi"
+    return "bar"
+
+
+def _fit_chart(chart: Optional[str], by: str) -> str:
+    if chart == "line" and by not in TIME_DIMS:
+        return "bar"
+    if chart == "kpi" and by != "total":
+        return "table"
+    if chart == "bar" and by == "total":
+        return "kpi"
+    return chart if chart in ("bar", "line", "table", "kpi") else default_chart(by)
+
+
+def auto_title(metric_ids: list[str], missing: list[str], by: str, metrics: dict) -> str:
+    names = [short_name(metrics[m]) if m in metrics else m for m in metric_ids] + missing
+    title = " & ".join(names[:3]) or "Chart"
+    return (title + ("" if by == "total" else f" by {by}"))[:120]
+
+
+def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 1,
+               base: Optional[View] = None) -> tuple[Optional[View], list[str]]:
+    """What was said (Intake's view spec) → a validated View, plus notes to read back.
+
+    Refining (base given) keeps every field the spec leaves out. Returns (None, [reason])
+    when nothing sensible can be saved.
+    """
+    notes: list[str] = []
+    data = base.model_dump() if base else {"by": "channel", "window_hours": 24, "metrics": [], "missing": []}
+    terms = spec.get("metrics")
+    if terms is None and spec.get("metric"):
+        terms = [spec["metric"]]
+    if terms:
+        found, missing = [], []
+        for term in [str(t).strip() for t in terms if str(t).strip()][:6]:
+            mid = resolve_metric(term, metrics)
+            if mid and mid not in found:
+                found.append(mid)
+            elif not mid:
+                clean = re.sub(r"[^A-Za-z0-9 %'&/\-]", "", term)[:40].strip()
+                if clean and clean not in missing:
+                    missing.append(clean)
+        data["metrics"], data["missing"] = found[:4], missing
+        if len(found) > 4:
+            notes.append("A chart shows at most 4 metrics; I kept the first 4.")
+    if spec.get("by"):
+        dim = resolve_dimension(str(spec["by"]))
+        if not dim:
+            return None, [f"I can break charts down by channel, campaign, objective, hour, day or week, or show "
+                          f"a total; not '{str(spec['by'])[:40]}'. Nothing was saved."]
+        data["by"] = dim
+    if spec.get("window_hours"):
+        data["window_hours"] = max(1, min(24 * 90, int(spec["window_hours"])))
+    if spec.get("filters"):
+        f = {k: str(v).strip().lower() if k == "channel" else str(v).strip()
+             for k, v in dict(spec["filters"]).items() if v not in (None, "", "null") and k in Filters.model_fields}
+        data["filters"] = {**(data.get("filters") or {}), **f}
+    if "compare" in spec and spec["compare"] is not None:
+        data["compare"] = "previous_period" if str(spec["compare"]).lower() in ("previous_period", "previous", "true",
+                                                                                 "yes", "prior") else "none"
+    if data.get("compare") == "previous_period" and data["by"] in TIME_DIMS:
+        data["compare"] = "none"
+        notes.append("A time chart already shows the trend, so there's no separate comparison.")
+    if spec.get("flag"):
+        fl, note = resolve_flag(dict(spec["flag"]), data["metrics"], metrics)
+        data["flag"] = fl.model_dump() if fl else None
+        if note:
+            notes.append(note)
+    if not data["metrics"] and not data["missing"]:
+        return None, ["Which metric should the chart show? Nothing was saved."]
+    data["chart"] = _fit_chart(spec.get("chart") or (data.get("chart") if base and not spec.get("by") else None),
+                               data["by"])
+    changed_shape = bool(terms) or bool(spec.get("by"))
+    title = str(spec.get("title") or "").strip()[:120]
+    data["title"] = title or (base.title if base and not changed_shape else
+                              auto_title(data["metrics"], data["missing"], data["by"], metrics))
+    data["status"] = "needs_definition" if data["missing"] else "active"
+    data.update(id=vid, version=version, kind="view", metric=None)
+    if data["missing"]:
+        notes.append(f"I don't have a definition for {', '.join(repr(t) for t in data['missing'])} yet, so the chart "
+                     "shows a placeholder. Define it from spend, impressions, clicks, conversions or revenue "
+                     "(for example 'define X as ...') and it fills in.")
+    try:
+        return View.model_validate(data), notes
+    except ValidationError as exc:
+        return None, [f"I couldn't make that chart ({exc.errors()[0].get('msg', 'invalid')}). Nothing was saved."]
 
 
 def _t(sql: str, dialect: str) -> str:
@@ -293,14 +677,72 @@ def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str) -> str:
     return _t(sql, dialect)
 
 
-def view_sql(v: View, mp: Mapping, metric: Metric, dialect: str) -> str:
-    frm, active, _dims_ = _dims(mp)
-    label = {"campaign": (f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"),
-             "channel": (f"{'e' if mp.entity_table else 'f'}.{mp.channel_col}" if mp.channel_col else "'all'"),
-             "objective": (f"e.{mp.objective_col}" if mp.entity_table and mp.objective_col else "'all'"),
-             "hour": f"date_trunc('hour', f.{mp.time})",
-             "day": f"date_trunc('day', f.{mp.time})"}[v.by]
-    sql = (f"SELECT {label} AS label, ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\n"
-           f"FROM {frm}\nWHERE f.{mp.time} >= date_trunc('hour', now()) - INTERVAL '{int(v.window_hours)} hours'\n"
-           f"GROUP BY 1\nORDER BY 1")
+def _label_sql(by: str, mp: Mapping) -> str:
+    ent = "e" if mp.entity_table else "f"
+    if by in TIME_DIMS:
+        return f"date_trunc('{by}', f.{mp.time})"
+    return {"campaign": (f"e.{mp.name_col}" if mp.entity_table and mp.name_col else f"f.{mp.entity}"),
+            "channel": (f"{ent}.{mp.channel_col}" if mp.channel_col else "'all'"),
+            "objective": (f"e.{mp.objective_col}" if mp.entity_table and mp.objective_col else "'all'"),
+            "total": "'Total'"}[by]
+
+
+def _filters_sql(fl: Filters, mp: Mapping) -> list[str]:
+    ent = "e" if mp.entity_table else "f"
+    out = []
+    if fl.channel:
+        if not mp.channel_col:
+            raise ValueError(f"{mp.connection} has no channel column mapped, so I can't filter by channel")
+        out.append(f"LOWER({ent}.{mp.channel_col}) = '{fl.channel.lower()}'")
+    if fl.objective:
+        if not (mp.objective_col and mp.entity_table):
+            raise ValueError(f"{mp.connection} has no objective column mapped")
+        out.append(f"LOWER(e.{mp.objective_col}) = '{fl.objective.lower()}'")
+    if fl.campaign_id:
+        out.append(f"f.{mp.entity} = '{fl.campaign_id}'")
+    return out
+
+
+def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str) -> str:
+    """One read-only SELECT: a label column, one m_<id> column per metric, the flag metric's
+    value and a 0/1 `flagged` computed in SQL, and p_<id> columns for the previous period."""
+    ids = [m for m in v.metrics if m in metrics]
+    if not ids:
+        raise ValueError("none of this chart's metrics are defined yet")
+    frm, _active, _ = _dims(mp)
+    flag = v.flag if v.flag and v.flag.metric in metrics else None
+    label = _label_sql(v.by, mp)
+    cols = [f"{_expr_sql(metrics[m].expr, mp)} AS m_{m}" for m in ids]
+    if flag:
+        cols.append(f"{_expr_sql(metrics[flag.metric].expr, mp)} AS flag_value")
+    filt = _filters_sql(v.filters, mp)
+    t, now, w = f"f.{mp.time}", "date_trunc('hour', now())", int(v.window_hours)
+
+    def period(start: int, end: int) -> str:
+        where = [f"{t} >= {now} - INTERVAL '{start} hours'"]
+        if end:
+            where.append(f"{t} < {now} - INTERVAL '{end} hours'")
+        group = "" if v.by == "total" else "\nGROUP BY 1"
+        extra = f", MIN({t}) AS p_first" if end else ""  # how far back the previous period's data reaches
+        return (f"SELECT {label} AS label, {', '.join(cols)}{extra}\nFROM {frm}\n"
+                f"WHERE {' AND '.join(where + filt)}{group}")
+
+    def rnd(expr: str, mid: str) -> str:
+        return f"ROUND(CAST({expr} AS NUMERIC), {4 if unit_of(metrics[mid]) == 'percent' else 2})"
+
+    compare = v.compare == "previous_period" and v.by not in TIME_DIMS
+    out = ["cur.label"] + [f"{rnd('cur.m_' + m, m)} AS m_{m}" for m in ids]
+    if flag:
+        out += [f"{rnd('cur.flag_value', flag.metric)} AS flag_value",
+                f"CASE WHEN cur.flag_value {flag.op} {float(flag.threshold)!r} THEN 1 ELSE 0 END AS flagged"]
+    if compare:
+        out += [f"{rnd('prev.m_' + m, m)} AS p_{m}" for m in ids]
+        # 1 only when the previous period has data from (nearly) its start: a partial period
+        # would turn "the 30 days before" into 5 days and show a fake +500%.
+        tol = max(24, w // 10)
+        out.append(f"CASE WHEN prev.p_first <= {now} - INTERVAL '{2 * w - tol} hours' THEN 1 ELSE 0 END AS p_full")
+    order = "1" if v.by in TIME_DIMS else f"m_{ids[0]} DESC"
+    sql = (f"WITH cur AS (\n{period(w, 0)}\n)" + (f", prev AS (\n{period(2 * w, w)}\n)" if compare else "")
+           + f"\nSELECT {', '.join(out)}\nFROM cur" + (" LEFT JOIN prev ON prev.label = cur.label" if compare else "")
+           + f"\nORDER BY {order}")
     return _t(sql, dialect)

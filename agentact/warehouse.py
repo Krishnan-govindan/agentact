@@ -142,8 +142,12 @@ def _replace_rows(table: str, rows: list[dict], *, where: str | None = None, par
         else:
             con.execute(f"DELETE FROM {table}")
         if rows:
+            import pyarrow as pa  # one bulk insert: executemany costs ~2 ms a row (35 days of history = 7 s)
+
             cols = list(rows[0].keys())
-            con.executemany(
-                f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                [[r[c] for c in cols] for r in rows],
-            )
+            con.register("_agentact_rows", pa.Table.from_pylist([{c: r[c] for c in cols} for r in rows]))
+            try:
+                con.execute(f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) "
+                            f"SELECT {','.join(cols)} FROM _agentact_rows")
+            finally:
+                con.unregister("_agentact_rows")

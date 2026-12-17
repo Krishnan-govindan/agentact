@@ -82,6 +82,8 @@ connections:
 | "If any campaign's CPA goes above $40 over the last two hours, pause it and email me" | standing order SO-n |
 | "alert me if sales drop below 3 in two hours on YouTube" | an order on `conversions <`, scoped to a channel |
 | "show CPM by channel for the last 24 hours" | a chart on the Dashboards tab (a VIEW record) |
+| "show spend and conversions by channel, last 30 days; flag anything under 2%" | one chart; "2%" resolves to CVR < 0.02 through the semantic layer and the flag is computed in SQL; an unknown metric becomes a placeholder until you define it |
+| "actually make that 60 days and compare with the period before" | a new version of the same chart |
 | "No. When every campaign drops to zero conversions at once, that's broken tracking; don't pause, open a ticket and call me" | lesson L-n; changes the next action, even after a restart |
 | "What are you watching for me?" / "Why don't you let the AI read the data every tick?" | answers from memory and names its sources |
 | "ingest some data" (demo) | a new synthetic hour arrives, then the agents check it |

@@ -23,3 +23,12 @@ cases:
     setup: [reset, "inject: tracking_outage", "tick: --no-memory --dry-run"]
     expect:
       would_pause_count: 4
+  - id: e05_call_sentence_builds_flagged_chart
+    # Phase I (call mode): the sentence from the post becomes one chart, resolved through the semantic layer.
+    # "2%" can only be a percent metric; with spend and conversions on the chart it reads as CVR, stored as 0.02.
+    setup: [reset, "say: Show spend and conversions by channel, last 30 days. Flag anything under 2%."]
+    expect:
+      view: {metrics: [spend, conversions], by: channel, window_hours: 720, chart: bar,
+             flag: {metric: cvr, op: "<", threshold: 0.02}}
+      reply_includes: ["CVR under 2%"]
+      paused: []

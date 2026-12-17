@@ -31,7 +31,9 @@ async def current() -> tuple[str, dict]:
     metrics.update(parsed["metrics"])
     parsed["metrics"] = metrics
     parsed["mappings"].setdefault("demo", sem.DEMO_MAPPING)
-    parsed["views"] = sem.parse_views(i.text for i in items)
+    every = sem.parse_views((i.text for i in items), include_retired=True)
+    parsed["view_ids"] = list(every)  # new ids never reuse a removed chart's id
+    parsed["views"] = {k: v for k, v in every.items() if v.status != "retired"}
     return parsed["source"] or "demo", parsed
 
 
@@ -102,35 +104,93 @@ async def map_column(role: str, column: str, words: str = "") -> str:
     return f"Got it: on {name}, {role} is now {column}. The next check uses it."
 
 
-async def define_view(title: str, metric: str, by: str, window_hours: int, chart: str, words: str = "") -> str:
-    _, parsed = await current()
-    if metric not in parsed["metrics"]:
-        return f"I don't know the metric {metric!r} yet; define it first (e.g. 'define {metric} as ...')."
-    n = 1 + max([int(k.split("-")[1]) for k in parsed["views"]] or [0])
-    v = sem.View(id=f"V-{n}", title=title or f"{metric.upper()} by {by}", metric=metric, by=by,
-                 window_hours=window_hours, chart=chart if chart in ("bar", "line") else ("line" if by in ("hour", "day") else "bar"),
-                 effective_from=_now())
-    await _save(sem.render_view(v, words), v.id)
-    return f"Added the chart '{v.title}' ({metric} by {by}, last {window_hours} h). It's on your dashboard now."
+def _latest_view(parsed: dict) -> sem.View | None:
+    views = list(parsed["views"].values())
+    return max(views, key=lambda v: (v.effective_from or "", int(v.id.split("-")[1]))) if views else None
+
+
+async def define_view(spec: dict, words: str = "", view_id: str | None = None, refine: bool = False) -> str:
+    """Add a chart (or change one: refine=True, the named view or else the newest) from what was said.
+
+    Every word resolves through the semantic layer (semantic.build_view); unknown metric
+    words become a placeholder, never a guess. The reply reads back what was understood and,
+    when the chart has a flag, which rows are flagged right now.
+    """
+    name, parsed = await current()
+    metrics = parsed["metrics"]
+    base = None
+    if refine:
+        base = parsed["views"].get(str(view_id or "").upper()) if view_id else _latest_view(parsed)
+        if not base:
+            return f"There is no chart {view_id} to change." if view_id else "There is no chart to change yet."
+    n = 1 + max([int(k.split("-")[1]) for k in parsed.get("view_ids") or parsed["views"]] or [0])
+    v, notes = sem.build_view(dict(spec or {}), metrics, vid=base.id if base else f"V-{n}",
+                              version=(base.version + 1) if base else 1, base=base)
+    if v is None:
+        return " ".join(notes)
+    v.effective_from = _now()
+    await _save(sem.render_view(v, words, metrics), v.id)
+    reply = (f"{'Updated' if base else 'Added'} the chart '{v.title}' ({v.id}): "
+             f"{sem.describe_view(v, metrics)}.")
+    if notes:
+        reply += " " + " ".join(notes)
+    if v.flag and v.metrics:
+        try:
+            mp = parsed["mappings"].get(name)
+            data = await _view_payload(v, parsed, name, mp, sources.get_source(name))
+            hit = [r for r in data["rows"] if r.get("flagged")]
+            unit, fname = sem.unit_of(metrics[v.flag.metric]), sem.short_name(metrics[v.flag.metric])
+            if hit:
+                reply += " Flagged now: " + ", ".join(
+                    f"{r['label']} ({fname} {sem.fmt_value(unit, r.get('flag_value'))})" for r in hit[:5]) + "."
+            elif data["rows"]:
+                what = "row" if v.by in sem.TIME_DIMS or v.by == "total" else v.by
+                reply += f" No {what} has {sem.describe_flag(v.flag, metrics)} right now."
+        except Exception as exc:  # the chart is saved either way; the dashboard shows any error
+            bus.emit("intake", "flag check skipped", str(exc)[:160])
+    return reply
+
+
+async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
+    """A view with its rows, units and SQL. Placeholder terms are re-resolved, so a chart
+    waiting for a definition fills in as soon as that metric exists."""
+    metrics = parsed["metrics"]
+    ids, missing = list(v.metrics), []
+    for t in v.missing:
+        mid = sem.resolve_metric(t, metrics)
+        if mid and mid not in ids:
+            ids.append(mid)
+        elif not mid:
+            missing.append(t)
+    ids = [m for m in ids if m in metrics][:4]
+    rows, err, sql = [], None, None
+    if not mp:
+        err = f"no table mapping for {name} yet"
+    elif ids:
+        try:
+            sql = sem.view_sql(v.model_copy(update={"metrics": ids}), mp, metrics, src.dialect)
+            rows = await src.query(sql)
+        except Exception as exc:
+            err = str(exc)[:200]
+    shown = ids + ([v.flag.metric] if v.flag and v.flag.metric in metrics and v.flag.metric not in ids else [])
+    return {**v.model_dump(), "metrics": ids, "missing": missing,
+            "status": "needs_definition" if missing else "active",
+            "units": {m: sem.unit_of(metrics[m]) for m in shown},
+            "names": {m: sem.short_name(metrics[m]) for m in shown},
+            "better": {m: sem.better_of(metrics[m]) for m in shown},
+            "flag_text": sem.describe_flag(v.flag, metrics) if v.flag and v.flag.metric in metrics else None,
+            "rows": rows, "error": err, "connection": name, "sql": sql}
 
 
 async def view_data() -> list[dict]:
     """Every saved view with its data, computed on the connection in use."""
     name, parsed = await current()
     mp = parsed["mappings"].get(name)
-    out = []
-    if not mp or not parsed["views"]:
-        return out
+    if not parsed["views"]:
+        return []
     src = sources.get_source(name)
-    for v in sorted(parsed["views"].values(), key=lambda x: int(x.id.split("-")[1])):
-        metric = parsed["metrics"].get(v.metric)
-        try:
-            rows = await src.query(sem.view_sql(v, mp, metric, src.dialect)) if metric else []
-            err = None if metric else f"metric {v.metric} is not defined"
-        except Exception as exc:
-            rows, err = [], str(exc)[:200]
-        out.append({**v.model_dump(), "rows": rows, "error": err, "connection": name})
-    return out
+    return [await _view_payload(v, parsed, name, mp, src)
+            for v in sorted(parsed["views"].values(), key=lambda x: int(x.id.split("-")[1]))]
 
 
 async def remove_view(view_id: str) -> str:
@@ -162,11 +222,19 @@ async def table_columns() -> dict:
 
 
 async def define_metric(mid: str, expr: str, label: str = "", undefined_breaches: bool = False,
-                        words: str = "") -> str:
+                        words: str = "", unit: str | None = None, synonyms: list[str] | None = None) -> str:
     _, parsed = await current()
     prev = parsed["metrics"].get(mid)
-    mt = sem.Metric(id=mid, expr=expr, label=label or (prev.label if prev else mid.upper()),
-                    undefined_breaches=undefined_breaches, version=(prev.version + 1) if prev else 1,
-                    effective_from=_now())
+    same = prev is not None and prev.expr.replace(" ", "") == expr.replace(" ", "")
+    unit = unit or (prev.unit if same else None) or sem.infer_unit(expr)
+    syn = list(dict.fromkeys([*(prev.synonyms if prev else []), *[s.strip() for s in synonyms or [] if s.strip()]]))[:12]
+    mt = sem.Metric(id=mid, expr=expr, label=label or (prev.label if prev else mid.replace("_", " ").capitalize()),
+                    undefined_breaches=undefined_breaches, unit=unit, better=prev.better if prev else None,
+                    synonyms=syn, version=(prev.version + 1) if prev else 1, effective_from=_now())
     await _save(sem.render_metric(mt, words), f"METRIC {mid}")
-    return f"Defined {mid.upper()} as {expr}. Orders on {mid} use this definition from now on."
+    reply = f"Defined {sem.short_name(mt)} as {expr} ({unit}). Orders and charts on {mid} use this definition from now on."
+    filled = [v for v in parsed["views"].values()
+              if any(sem.resolve_metric(t, {mid: mt}) for t in v.missing)]
+    if filled:
+        reply += f" The chart{'s' if len(filled) > 1 else ''} {', '.join(repr(v.title) for v in filled)} can show it now."
+    return reply
