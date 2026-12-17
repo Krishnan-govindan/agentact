@@ -160,6 +160,13 @@ def cmd_connect_test(a) -> None:
     asyncio.run(go())
 
 
+def cmd_seed_semantics(_a) -> None:
+    _need_key()
+    from . import memory, seed_memory
+
+    print(memory.run(seed_memory.ensure_semantics()))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="agentact")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -194,6 +201,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("decision", choices=["yes", "no"])
     s.set_defaults(fn=cmd_approve)
 
+    sub.add_parser("seed-semantics", help="add missing default metric definitions to memory (once per volume)").set_defaults(fn=cmd_seed_semantics)
     sub.add_parser("sample-db", help="load the SYNTHETIC multi-channel ads DB into $ADS_DB_URL").set_defaults(fn=cmd_sample_db)
     sub.add_parser("connections", help="list connections from config/connections.yaml").set_defaults(fn=cmd_connections)
     s = sub.add_parser("connect-test", help="list tables, run a query, prove writes are refused")

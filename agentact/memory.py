@@ -18,6 +18,16 @@ COGNEE_DIR = Path(os.environ.get("AGENTACT_COGNEE_DIR") or ROOT / ".cognee").res
 
 # Quiet logs and a simpler local setup; set before cognee is imported.
 os.environ.setdefault("LOG_LEVEL", "ERROR")
+
+# Keep Cognee's databases small and in this process. By default Cognee runs Kuzu and
+# LanceDB in worker subprocesses (two per dataset database, each a full Python process
+# with thread pools sized to the host's CPU count) and gives Kuzu a 32 GB buffer pool per
+# database. On a container host that reports many CPUs that ran out of threads and grew
+# by gigabytes. AgentAct already has one process owning ./.cognee, so the workers buy
+# nothing here. AGENTACT_DB_THREADS / AGENTACT_KUZU_BUFFER_MB tune the caps.
+DB_THREADS = max(1, int(os.environ.get("AGENTACT_DB_THREADS", "2")))
+for _var in ("OMP_NUM_THREADS", "RAYON_NUM_THREADS", "LANCE_CPU_THREADS", "TOKIO_WORKER_THREADS"):
+    os.environ.setdefault(_var, str(DB_THREADS))
 os.environ.setdefault("TELEMETRY_DISABLED", "1")
 
 import cognee  # noqa: E402
@@ -25,6 +35,11 @@ from cognee import SearchType  # noqa: E402
 
 cognee.config.system_root_directory(str(COGNEE_DIR / "system"))
 cognee.config.data_root_directory(str(COGNEE_DIR / "data"))
+cognee.config.set_graph_database_subprocess_enabled(False)
+cognee.config.set_vector_db_subprocess_enabled(False)
+cognee.config.set_kuzu_num_threads(DB_THREADS)
+_buf_mb = max(64, int(os.environ.get("AGENTACT_KUZU_BUFFER_MB", "256")))
+cognee.config.set_kuzu_buffer_pool_size(1 << ((_buf_mb * 1024 * 1024).bit_length() - 1))  # Kuzu wants a power of 2
 logging.getLogger("cognee").setLevel(logging.ERROR)
 
 

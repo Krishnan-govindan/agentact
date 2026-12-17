@@ -38,6 +38,8 @@ DEFAULT_METRICS = {
     "spend": ("Spend", "SUM(spend)", False),
     "conversions": ("Conversions (sales)", "SUM(conversions)", False),
     "revenue": ("Revenue (sales value)", "SUM(revenue)", False),
+    "clicks": ("Clicks", "SUM(clicks)", False),
+    "impressions": ("Impressions", "SUM(impressions)", False),
 }
 
 

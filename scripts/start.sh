@@ -20,6 +20,12 @@ if [ ! -f .cognee/.loaded ]; then
   fi
 fi
 
+# Volumes loaded before v2 have no `semantics` dataset; add the default metric
+# definitions once (marker .cognee/.semantics_seeded) so questions can recall them.
+if [ -f .cognee/.loaded ] && [ ! -f .cognee/.semantics_seeded ]; then
+  python -m agentact.cli seed-semantics || echo "start: seed-semantics failed; the server starts anyway"
+fi
+
 echo "start: server on ${HOST:-0.0.0.0}:${PORT:-8080}"
 export HOST="${HOST:-0.0.0.0}"
 export PORT="${PORT:-8080}"

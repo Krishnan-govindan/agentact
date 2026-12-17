@@ -93,3 +93,26 @@ async def load_all(only: list[str] | None = None) -> dict:
     except Exception as exc:
         bus.emit("memory", "improve failed", str(exc)[:200])
     return {"datasets": {k: len(v) for k, v in plan.items()}, "seconds": timings}
+
+
+async def ensure_semantics() -> str:
+    """Seed the default metric definitions into Cognee's `semantics` dataset once per memory volume.
+
+    Volumes loaded before the semantics dataset existed had the definitions only in code, so a
+    question like "how is clicks defined?" could not recall them. Adds only the missing
+    definitions, then writes a marker in the memory directory so it runs once.
+    """
+    from . import semantic
+
+    marker = memory.COGNEE_DIR / ".semantics_seeded"
+    if marker.exists():
+        return "already seeded"
+    items = await memory.recall_items("metric definitions", ["semantics"], top_k=80)
+    have = set(semantic.parse(i.text for i in items)["metrics"])
+    missing = [r for r in semantic.default_metric_records() if not set(semantic.parse([r])["metrics"]) <= have]
+    if missing:
+        await memory.remember_text(missing, "semantics", self_improvement=False)
+        bus.emit("memory", "seeded metrics", f"{len(missing)} default metric definition(s) saved to semantics")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    return f"seeded {len(missing)}"
