@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MA2Q928DSA4JP8Q0A0ZB3JW8",
+  "strategy": "manual-commit",
+  "branch": "fix-db-threads",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agentact/cli.py",
+    "agentact/memory.py",
+    "agentact/seed_memory.py",
+    "agentact/semantic.py",
+    "scripts/start.sh",
+    "tests/test_db_runtime.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 815992,
+    "cache_read_tokens": 22392252,
+    "output_tokens": 31018,
+    "api_call_count": 28
+  },
+  "redaction": {
+    "replacements": 235,
+    "layers": {
+      "betterleaks": 8,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 18,
+      "credentialed_uri": 3,
+      "entropy": 189,
+      "key_context": 20,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

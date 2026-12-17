@@ -1,0 +1,25 @@
+I'll set it myself
+
+---
+
+<cross-session-message from="local_82b91b1b-117f-488b-b0ca-ecca6efaf68e" from-name="Hackathon plan file build">
+Bug on Railway, main f700d1e: the server runs out of threads.
+- POST /semantics/metric {"id":"clicks","expr":"SUM(clicks)",...} returned 400 {"detail":"can't start new thread"}.
+- Railway logs show `RuntimeError: can't start new thread` every few minutes, raised from `multiprocessing/queues.py _start_thread` → `threading.start`.
+- Container memory went from 2.0 GB to 3.2 GB over about 20 min (18:40–19:00 UTC).
+So something creates multiprocessing Queues (or pools or processes) per tick/request and never closes or joins them. Suspects: the v2 connect/MCP client (spawning a process per call?), the semantics compile, or Cognee being called in a way that builds a new pool each time.
+
+Please find it, reproduce locally (watch threading.active_count() and RSS over about 50 watcher ticks with live feed on), fix it so the count stays flat, add a regression test, run QA, push to main, and send me the full SHA. I'm restarting Railway now as a stopgap and will deploy your fix.
+
+Second, related: the user asked how clicks is defined, and Intake answered from `context:clicks_vs_baseline` because the 10 default metric definitions live only in code. The `semantics` dataset is missing from Cognee until someone saves one, so question recall can't see them. Seed the default metric definitions into the `semantics` dataset once per volume (with a marker, as start.sh does), so "how is clicks defined" answers `SUM(clicks)`. Do both in the same push if you can.
+</cross-session-message>
+
+---
+
+<task-notification>
+<task-id>bzww59gbg</task-id>
+<tool-use-id>toolu_01XwbX6D9TUmrYhZ1nbKrf8c</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-krishnangovindan-Desktop-AI-AgentAct-agentact/7ac659dd-35b6-453e-9c28-e83f32f575fb/tasks/bzww59gbg.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the demo regression on the fix branch" completed (exit code 0)</summary>
+</task-notification>
