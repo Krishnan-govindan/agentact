@@ -135,6 +135,7 @@ class Metric(BaseModel):
     unit: Optional[str] = Field(default=None, pattern=r"^(currency|percent|count|ratio)$")
     better: Optional[str] = Field(default=None, pattern=r"^(higher|lower)$")
     synonyms: list[str] = Field(default_factory=list, max_length=12)
+    scope: Optional[str] = Field(default=None, pattern=r"^call:CALL-\d{1,4}$")  # set: only that call's charts use it
     effective_from: Optional[str] = None
 
     @field_validator("expr")
@@ -161,8 +162,10 @@ _JSON_LINE = re.compile(r"^JSON:\s*(\{.*\})\s*$", re.M)
 
 
 def parse(texts: Iterable[str]) -> dict:
-    """{'source': str|None, 'mappings': {connection: Mapping}, 'metrics': {id: Metric}}; newest wins."""
-    out: dict = {"source": None, "source_v": (-1, ""), "mappings": {}, "metrics": {}}
+    """{'source': str|None, 'mappings': {connection: Mapping}, 'metrics': {id: Metric},
+    'scoped_metrics': {"call:CALL-n": {id: Metric}}}; newest wins. Call-scoped metrics never
+    enter 'metrics', so the Watcher and other calls cannot see them."""
+    out: dict = {"source": None, "source_v": (-1, ""), "mappings": {}, "metrics": {}, "scoped_metrics": {}}
     for text in texts:
         for m in _JSON_LINE.finditer(text or ""):
             try:
@@ -181,9 +184,10 @@ def parse(texts: Iterable[str]) -> dict:
                         out["mappings"][mp.connection] = mp
                 elif raw.get("kind") == "metric":
                     mt = Metric.model_validate(raw)
-                    prev = out["metrics"].get(mt.id)
+                    bucket = out["scoped_metrics"].setdefault(mt.scope, {}) if mt.scope else out["metrics"]
+                    prev = bucket.get(mt.id)
                     if prev is None or key > (prev.version, prev.effective_from or ""):
-                        out["metrics"][mt.id] = mt
+                        bucket[mt.id] = mt
             except Exception:
                 continue
     out.pop("source_v")
@@ -314,9 +318,10 @@ def render_mapping(mp: Mapping, how: str) -> str:
             + f"JSON: {mp.model_dump_json(exclude_none=True)}")
 
 
-def render_metric(mt: Metric, words: str) -> str:
-    return (f"METRIC {mt.id} · v{mt.version} · {mt.label or mt.id}\nDefinition: {mt.expr}\n"
-            f'Said by: owner ("{words}")\nJSON: {mt.model_dump_json(exclude_none=True)}')
+def render_metric(mt: Metric, words: str, said_by: str = "owner") -> str:
+    scope = f"\nOnly for {mt.scope.split(':', 1)[1]} (not used by the Watcher or other calls)" if mt.scope else ""
+    return (f"METRIC {mt.id} · v{mt.version} · {mt.label or mt.id}\nDefinition: {mt.expr}{scope}\n"
+            f'Said by: {said_by} ("{words[:200]}")\nJSON: {mt.model_dump_json(exclude_none=True)}')
 
 
 @dataclass(frozen=True)
@@ -474,6 +479,8 @@ class View(BaseModel):
     dashboard: Optional[str] = Field(default=None, pattern=r"^D-\d{1,4}$")
     status: Literal["active", "needs_definition", "retired"] = "active"
     missing: list[str] = Field(default_factory=list, max_length=6)  # words said that match no metric yet
+    said_by: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9 .'\-]{1,60}$")  # who asked, on a call
+    quote: Optional[str] = Field(default=None, max_length=300)  # their words
     effective_from: Optional[str] = None
 
     @model_validator(mode="after")
@@ -549,7 +556,9 @@ def render_view(v: View, words: str, metrics: Optional[dict] = None) -> str:
     state = "" if v.status == "active" else f"\nStatus: {v.status}" + (
         f" (no definition yet for: {', '.join(v.missing)})" if v.missing else "")
     return (f"VIEW {v.id} · v{v.version} · {v.title}\nShows {describe_view(v, metrics)} as a {v.chart} chart."
-            f"{state}\nSaid by: owner (\"{words[:200]}\")\nJSON: {v.model_dump_json(exclude_none=True)}")
+            f"{state}\nSaid by: {v.said_by or 'owner'} (\"{words[:200]}\")"
+            + (f"\nOn dashboard {v.dashboard}" if v.dashboard else "")
+            + f"\nJSON: {v.model_dump_json(exclude_none=True)}")
 
 
 # ---- from what was said to a view ------------------------------------------------------------
@@ -628,6 +637,7 @@ def _fit_chart(chart: Optional[str], by: str) -> str:
 def auto_title(metric_ids: list[str], missing: list[str], by: str, metrics: dict) -> str:
     names = [short_name(metrics[m]) if m in metrics else m for m in metric_ids] + missing
     title = " & ".join(names[:3]) or "Chart"
+    title = title[:1].upper() + title[1:]
     return (title + ("" if by == "total" else f" by {by}"))[:120]
 
 
@@ -643,6 +653,13 @@ def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 
     terms = spec.get("metrics")
     if terms is None and spec.get("metric"):
         terms = [spec["metric"]]
+    adds, drops = list(spec.get("add_metrics") or []), list(spec.get("remove_metrics") or [])
+    if (adds or drops) and not terms:  # "add CTR to it" keeps what the chart already shows
+        gone = {resolve_metric(str(t), metrics) or str(t).strip().lower() for t in drops}
+        terms = [t for t in [*data.get("metrics", []), *data.get("missing", [])]
+                 if t not in gone and t.lower() not in gone] + adds
+        if not terms:
+            return None, ["That would leave the chart with no metric. Nothing was saved."]
     if terms:
         found, missing = [], []
         for term in [str(t).strip() for t in terms if str(t).strip()][:6]:
@@ -791,3 +808,19 @@ def view_sql(v: View, mp: Mapping, metrics: dict[str, Metric], dialect: str, clo
            + f"\nSELECT {', '.join(out)}\nFROM cur" + (" LEFT JOIN prev ON prev.label = cur.label" if compare else "")
            + f"\nORDER BY {order}")
     return _t(sql, dialect)
+
+
+def view_key(v: View) -> tuple:
+    """What a chart shows, for spotting the same request said twice on a call."""
+    return (tuple(v.metrics), tuple(t.lower() for t in v.missing), v.by, v.window_hours,
+            tuple(sorted(v.filters.model_dump(exclude_none=True).items())),
+            (v.flag.metric, v.flag.op, round(v.flag.threshold, 6)) if v.flag else None, v.compare)
+
+
+def dashboard_of_call(call_id: str) -> str:
+    """CALL-3 builds dashboard D-3."""
+    return "D-" + call_id.split("-", 1)[1]
+
+
+def call_of_dashboard(dashboard: Optional[str]) -> Optional[str]:
+    return ("CALL-" + dashboard.split("-", 1)[1]) if dashboard else None

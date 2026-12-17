@@ -1,0 +1,13 @@
+Alex (host): Thanks for joining, Dana. How was the trip back?
+Dana: Long, but fine. So, the board keeps asking where the money is going.
+Alex: Let's look at it together, live.
+Dana: Show spend and conversions by channel, last 30 days. Flag anything under 2%.
+Sam: Can we also see CPA by day for the same period? I want to know if it's creeping up.
+Dana: And for us, conversions means qualified leads, not purchases.
+Alex: Noted. I'll check that with our analyst before we change anything.
+Sam: Could you pull up ROAS by campaign for the last week?
+Dana: Also show qualified leads by channel for the last 14 days.
+Dana: Actually, make that first chart the last 14 days and compare it with the two weeks before.
+Sam: If Meta keeps underperforming, just pause it.
+Alex: We'll decide that offline. Anything else?
+Dana: No, that's great. Thanks, everyone!

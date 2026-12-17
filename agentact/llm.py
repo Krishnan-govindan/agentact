@@ -21,11 +21,13 @@ def _client() -> OpenAI:
     return OpenAI(api_key=key, timeout=45, max_retries=1)
 
 
-def transcribe(audio: bytes, filename: str) -> str:
-    """Speech to text for the web mic (any browser records; the server transcribes)."""
+def transcribe(audio: bytes, filename: str, prompt: str | None = None) -> str:
+    """Speech to text for the web mic and live calls (any browser records; the server transcribes).
+    prompt: words to expect and the previous chunk's end, so terms and sentences carry over."""
     try:
         resp = _client().audio.transcriptions.create(
-            model="gpt-4o-mini-transcribe", file=(filename, audio), language="en")
+            model="gpt-4o-mini-transcribe", file=(filename, audio), language="en",
+            **({"prompt": prompt[:800]} if prompt else {}))
         return (getattr(resp, "text", "") or "").strip()
     except LLMError:
         raise

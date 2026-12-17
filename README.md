@@ -147,6 +147,24 @@ not ad data yet).
 
 Use the big mic (an ElevenLabs voice agent, with a recording fallback) or type.
 
+## Calls: describe it on the call, the agent builds it live
+
+Open the **Calls** tab, start a call (client call, board meeting or internal
+call) and paste or upload what was said (`Name: words` lines, `.vtt` or `.srt`;
+try [`data/sample_call.txt`](data/sample_call.txt)). The Listener agent picks
+out the requests, resolves them through the semantic layer and builds the
+call's dashboard chart by chart, showing who asked for each. Roles come from the
+speaker label: anyone can ask for a chart; an analyst's metric definitions apply
+to that call only; a guest's are kept as proposals; nothing is paused or changed
+from a call. Transcripts stay in `data/calls/` on the server, never in memory.
+
+**Listen live:** on a live call, "Listen to my mic" (you, or whoever you pick)
+and "Listen to the meeting tab" (Chrome or Edge, with "Share tab audio" on) send
+what is said at each pause, and the chart appears about 3–4 s after the
+sentence ends. Each request in the feed shows how many seconds that took.
+Meeting bots with speaker names are next
+([docs/CALL_MODE_PLAN.md](docs/CALL_MODE_PLAN.md)).
+
 ## How it works
 
 **The warehouse holds the numbers; Cognee holds the meaning and the memory.**

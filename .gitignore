@@ -14,3 +14,4 @@ web/graph.html
 data/timeline*.jsonl
 data/*.duckdb.wal
 config/connections.yaml
+data/calls/

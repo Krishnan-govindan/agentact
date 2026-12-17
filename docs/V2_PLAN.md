@@ -86,9 +86,9 @@ approves actions. Full plan: [CALL_MODE_PLAN.md](CALL_MODE_PLAN.md).
 
 | # | Builds | Check |
 |---|--------|-------|
-| I | Semantic layer foundation: metric units and synonyms, resolver, threshold normalization ("2%" → 0.02), View v2 (several metrics, filters, flag, previous period), 35 days of demo history | "Show spend and conversions by channel, last 30 days. Flag anything under 2%" makes one view, with the low-CVR channel flagged in SQL |
-| J | Calls, roles and presets; pasted transcripts; Listener agent; D-n dashboards; placeholder tiles | a sample client-call transcript builds D-1; a guest's redefinition stays a proposal |
-| K | Live mic and meeting-tab audio in ~8 s chunks | the tile appears within about 5 s of the chunk closing |
+| I | (built) Semantic layer foundation: metric units and synonyms, resolver, threshold normalization ("2%" → 0.02), View v2 (several metrics, filters, flag, previous period), 35 days of demo history | "Show spend and conversions by channel, last 30 days. Flag anything under 2%" makes one view, with the low-CVR channel flagged in SQL |
+| J | Calls, roles and presets; pasted transcripts; Listener agent; D-n dashboards; placeholder tiles (built) | a sample client-call transcript builds D-1; a guest's redefinition stays a proposal |
+| K | Live mic and meeting-tab audio, cut at each pause; fast semantics (kept in the process, call charts written in the background) (built) | the tile appears within about 5 s of the chunk closing (measured: about 3–4 s after the sentence ends) |
 | L | Meeting-bot webhook with speaker names | roles apply per named speaker |
 | M | Promote call definitions, flag → watch, action requests behind approval, `meetings` memory, recap email | after a restart, the last call's dashboard can be recalled; a guest's action waits for the owner |
 
