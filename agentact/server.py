@@ -390,6 +390,64 @@ async def semantics():
             "views": [v.model_dump() for v in parsed["views"].values()]}
 
 
+class MetricIn(BaseModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
+    expr: str = Field(min_length=3, max_length=300)
+    label: str = Field(default="", max_length=80)
+    undefined_breaches: bool = False
+
+
+class MapIn(BaseModel):
+    role: str = Field(pattern=r"^(spend|impressions|clicks|conversions|revenue|time|campaign|channel|objective|status|name)$")
+    column: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+
+class ViewIdIn(BaseModel):
+    id: str = Field(pattern=r"^V-\d{1,4}$")
+
+
+def _reply(fn):
+    async def run(*a, **k):
+        try:
+            return {"reply": await fn(*a, **k)}
+        except Exception as exc:  # validation errors come back as plain text; nothing unsafe is saved
+            raise HTTPException(400, str(exc)[:300])
+    return run
+
+
+@app.post("/semantics/metric")
+async def semantics_metric(body: MetricIn):
+    from . import connect
+
+    return await _reply(connect.define_metric)(body.id, body.expr, body.label, body.undefined_breaches, "(web editor)")
+
+
+@app.post("/semantics/map")
+async def semantics_map(body: MapIn):
+    from . import connect
+
+    out = await _reply(connect.map_column)(body.role, body.column, "(web editor)")
+    _OVERVIEW.clear()
+    return out
+
+
+@app.post("/semantics/view/remove")
+async def semantics_view_remove(body: ViewIdIn):
+    from . import connect
+
+    return await _reply(connect.remove_view)(body.id)
+
+
+@app.get("/schema")
+async def schema():
+    from . import connect
+
+    try:
+        return await connect.table_columns()
+    except Exception as exc:
+        raise HTTPException(502, f"could not read the schema: {str(exc)[:200]}")
+
+
 @app.get("/views")
 async def views():
     from . import connect

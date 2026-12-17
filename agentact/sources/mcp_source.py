@@ -73,14 +73,15 @@ class MCPSource:
                     await session.initialize()
                     yield session
         elif transport == "http":
-            from mcp.client.streamable_http import streamable_http_client
+            from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
             headers = {k: str(v) for k, v in (self.cfg.get("headers") or {}).items()}
-            async with streamable_http_client(self.cfg["url"], headers=headers) as streams:
-                read, write = streams[0], streams[1]
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    yield session
+            async with create_mcp_http_client(headers=headers) as client:
+                async with streamable_http_client(self.cfg["url"], http_client=client) as streams:
+                    read, write = streams[0], streams[1]
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        yield session
         else:
             raise SourceError(f"unknown MCP transport {transport!r}")
 

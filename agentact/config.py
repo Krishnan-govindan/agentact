@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # Access control (see agentact/security.py)
     agentact_admin_token: str = ""
     agentact_public_demo: bool = False
+    # true = email/Slack/phone only log what they would send (tests, QA, demos)
+    agentact_disable_channels: bool = False
 
     # App
     port: int = 8080
@@ -73,15 +75,15 @@ class Settings(BaseSettings):
 
     @property
     def email_on(self) -> bool:
-        return bool(self.resend_api_key and self.alert_email_from and self.alert_email_to)
+        return not self.agentact_disable_channels and bool(self.resend_api_key and self.alert_email_from and self.alert_email_to)
 
     @property
     def slack_on(self) -> bool:
-        return bool(self.slack_bot_token and self.slack_channel_id)
+        return not self.agentact_disable_channels and bool(self.slack_bot_token and self.slack_channel_id)
 
     @property
     def phone_on(self) -> bool:
-        return bool(
+        return not self.agentact_disable_channels and bool(
             self.elevenlabs_api_key
             and self.elevenlabs_agent_id
             and self.elevenlabs_phone_number_id

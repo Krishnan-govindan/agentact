@@ -42,3 +42,13 @@ connections:
   #   headers: {Authorization: "Bearer ${SUPABASE_TOKEN}"}
   #   tools: {query: execute_sql}
   #   query_arg: query
+
+  # The bundled server over streamable HTTP (e.g. hosted next to the database):
+  #   ADS_MCP_TOKEN=... python -m agentact.mcp_servers.ads_sql --http 8765
+  # ads_mcp_http:
+  #   type: mcp
+  #   transport: http
+  #   url: http://127.0.0.1:8765/mcp
+  #   headers: {Authorization: "Bearer ${ADS_MCP_TOKEN}"}
+  #   tools: {query: query, list_tables: list_tables, describe_table: describe_table}
+  #   actions: {pause_campaign: pause_campaign, resume_campaign: resume_campaign}

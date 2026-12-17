@@ -119,6 +119,14 @@
   .chart { margin-bottom: 16px; padding: 12px; border-radius: 12px; background: rgba(0,0,0,.18); border: 1px solid var(--line); }
   .chart h3 { font-size: 13px; margin: 0 0 6px; } .chart h3 small { color: var(--muted); font-weight: 400; }
   #connMap b { color: #c4b5fd; }
+  .semh { font-size: 13px; margin: 14px 0 8px; } .semh small { color: var(--muted); font-weight: 400; }
+  .semtable input { width: 100%; font: 12px ui-monospace, Menlo, monospace; padding: 6px 8px; color: var(--ink);
+    background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 8px; }
+  .semgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .semgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .semgrid select { text-transform: none; letter-spacing: 0; }
+  .semview { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .semview span { flex: 1; }
   #toasts { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(560px, 92vw); pointer-events: none; }
   .toast { pointer-events: auto; padding: 12px 16px; border-radius: 14px; color: #fff; font-weight: 600; box-shadow: 0 14px 40px rgba(0,0,0,.45);
     background: rgba(17,24,39,.92); border: 1px solid rgba(255,255,255,.15); border-left: 6px solid var(--system); backdrop-filter: blur(10px);
@@ -231,6 +239,7 @@
         <button class="sel" data-tab="tl">Agent timeline</button>
         <button data-tab="graph">Graph</button>
         <button data-tab="dash">Dashboards</button>
+        <button data-tab="sem">Semantics</button>
         <button data-tab="actions">Action log</button>
       </div>
       <div id="tab-tl"><div id="timeline"></div></div>
@@ -243,6 +252,15 @@
       </div>
       <div id="tab-dash" hidden><div id="views"><div class="empty">Loading charts…</div></div>
         <div class="note">Say "show CPM by channel for the last 24 hours" or "plot CPA by hour for today" to add a chart. Charts are kept in Cognee.</div></div>
+      <div id="tab-sem" hidden>
+        <h3 class="semh">Metrics <small>business terms: spend, impressions, clicks, conversions, revenue</small></h3>
+        <table class="semtable"><thead><tr><th>Id</th><th>Label</th><th>Definition</th><th></th></tr></thead><tbody id="semMetrics"></tbody></table>
+        <h3 class="semh">Column mapping <small id="semConn"></small></h3>
+        <div id="semMap" class="semgrid"></div>
+        <h3 class="semh">Charts</h3>
+        <div id="semViews"></div>
+        <div class="note">Every save is a new version in Cognee, exactly like saying it ("define CPM as ...", "conversions are the purchases column").</div>
+      </div>
       <div id="tab-actions" hidden><table><thead><tr><th>When</th><th>Action</th><th>Campaign</th><th>Status</th><th>Cites</th></tr></thead><tbody id="actions"></tbody></table></div>
     </section>
   </div>
@@ -342,8 +360,9 @@ async function approve(id, decision) {
 
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
-  ["tl", "graph", "dash", "actions"].forEach(t => $("tab-" + t).hidden = t !== b.dataset.tab);
+  ["tl", "graph", "dash", "sem", "actions"].forEach(t => $("tab-" + t).hidden = t !== b.dataset.tab);
   if (b.dataset.tab === "dash") loadViews();
+  if (b.dataset.tab === "sem") loadSemantics();
   if (b.dataset.tab === "graph" && !$("graphFrame").src) loadGraph();
 });
 function loadGraph() { $("graphFrame").src = "/graph?dataset=" + encodeURIComponent($("graphDs").value) + "&t=" + Date.now(); }
@@ -572,6 +591,47 @@ async function loadViews() {
       : `<div class="empty">No charts yet. Say "show CPM by channel for the last 24 hours".</div>`;
   } catch (e) { $("views").innerHTML = `<div class="empty">Charts unavailable: ${esc(e.message)}</div>`; }
 }
+// ---- semantics editor: same records as voice, versioned in Cognee ----
+const ROLES = [["time", "time"], ["campaign", "entity"], ["channel", "channel_col"], ["objective", "objective_col"],
+  ["status", "status_col"], ["name", "name_col"]];
+const MEAS = ["spend", "impressions", "clicks", "conversions", "revenue"];
+async function loadSemantics() {
+  try {
+    const [sm, sc] = await Promise.all([api("/semantics"), api("/schema").catch(e => ({error: e.message}))]);
+    $("semMetrics").innerHTML = sm.metrics.map(m => `<tr data-id="${esc(m.id)}"><td><b>${esc(m.id)}</b></td>
+      <td><input class="mlabel" value="${esc(m.label || "")}"></td><td><input class="mexpr" value="${esc(m.expr)}"></td>
+      <td><button class="msave">Save</button></td></tr>`).join("") +
+      `<tr data-id=""><td><input class="mid" placeholder="new id"></td><td><input class="mlabel" placeholder="Label"></td>
+      <td><input class="mexpr" placeholder="SUM(revenue) / NULLIF(SUM(spend), 0)"></td><td><button class="msave primary">Add</button></td></tr>`;
+    document.querySelectorAll("#semMetrics .msave").forEach(b => b.onclick = async () => {
+      const tr = b.closest("tr"), id = tr.dataset.id || tr.querySelector(".mid").value.trim().toLowerCase();
+      try {
+        const r = await api("/semantics/metric", {id, label: tr.querySelector(".mlabel").value, expr: tr.querySelector(".mexpr").value,
+          undefined_breaches: (sm.metrics.find(m => m.id === id) || {}).undefined_breaches || false});
+        toast("intake", "Metric saved", r.reply); loadSemantics();
+      } catch (e) { toast("guard", "Not saved", e.message); }
+    });
+    $("semConn").textContent = sc.connection ? `on ${sc.connection}` + (sc.mapping ? ` · facts ${sc.mapping.table}` : "") : "";
+    if (sc.error || !sc.mapping) { $("semMap").innerHTML = `<div class="empty">${esc(sc.error || "No mapping yet: connect a source first.")}</div>`; }
+    else {
+      const m = sc.mapping, opts = (cols, cur) => `<option value="">—</option>` + cols.map(c => `<option ${c === cur ? "selected" : ""}>${esc(c)}</option>`).join("");
+      const facts = sc.facts || [], camps = sc.campaigns.length ? sc.campaigns : facts;
+      $("semMap").innerHTML = MEAS.map(k => `<label>${k}<select data-role="${k}">${opts(facts, (m.measures || {})[k])}</select></label>`).join("") +
+        ROLES.map(([role, key]) => `<label>${role}<select data-role="${role}">${opts(["time", "campaign"].includes(role) ? facts : camps, m[key])}</select></label>`).join("");
+      document.querySelectorAll("#semMap select").forEach(sel => sel.onchange = async () => {
+        if (!sel.value) return;
+        try { const r = await api("/semantics/map", {role: sel.dataset.role, column: sel.value}); toast("intake", "Mapping saved", r.reply); refresh(); }
+        catch (e) { toast("guard", "Not saved", e.message); }
+      });
+    }
+    $("semViews").innerHTML = sm.views.length ? sm.views.map(v => `<div class="semview"><span><b>${esc(v.id)}</b> ${esc(v.title)} · ${esc(v.metric)} by ${esc(v.by)} · ${v.window_hours} h · ${esc(v.chart)}</span>
+      <button class="danger" data-view="${esc(v.id)}">Remove</button></div>`).join("") : `<div class="empty">No charts yet.</div>`;
+    document.querySelectorAll("#semViews button").forEach(b => b.onclick = async () => {
+      const r = await api("/semantics/view/remove", {id: b.dataset.view}); toast("intake", "Chart removed", r.reply); loadSemantics(); loadViews();
+    });
+  } catch (e) { $("semMetrics").innerHTML = `<tr><td colspan="4" class="empty">${esc(e.message)}</td></tr>`; }
+}
+
 loadConnections();
 setInterval(() => { if (!$("tab-dash").hidden) loadViews(); }, 30000);
 

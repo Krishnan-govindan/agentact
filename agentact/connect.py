@@ -133,6 +133,34 @@ async def view_data() -> list[dict]:
     return out
 
 
+async def remove_view(view_id: str) -> str:
+    _, parsed = await current()
+    v = parsed["views"].get(view_id)
+    if not v:
+        return f"There is no chart {view_id}."
+    gone = v.model_copy(update={"version": v.version + 1, "status": "retired", "effective_from": _now()})
+    await _save(sem.render_view(gone, "removed from the dashboard"), v.id)
+    return f"Removed the chart '{v.title}'."
+
+
+async def table_columns() -> dict:
+    """Columns of the mapped facts table (and campaigns table) on the connection in use, for the editor."""
+    name, parsed = await current()
+    mp = parsed["mappings"].get(name)
+    src = sources.get_source(name)
+    schema = await src.schema()
+    by = {t["table"]: [c["name"] for c in t["columns"]] for t in schema}
+
+    def cols(table):
+        if not table:
+            return []
+        return by.get(table) or by.get(table.split(".")[-1]) or next(
+            (v for k, v in by.items() if k.endswith("." + table)), [])
+
+    return {"connection": name, "facts": cols(mp.table if mp else None),
+            "campaigns": cols(mp.entity_table if mp else None), "mapping": mp.model_dump() if mp else None}
+
+
 async def define_metric(mid: str, expr: str, label: str = "", undefined_breaches: bool = False,
                         words: str = "") -> str:
     _, parsed = await current()

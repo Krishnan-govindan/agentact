@@ -7,6 +7,7 @@ The only writes agents may trigger are `pause_campaign`, `resume_campaign` and
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import uuid
@@ -18,7 +19,8 @@ from typing import Any
 import duckdb
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "data" / "agentact.duckdb"
+DATA_DIR = Path(os.environ.get("AGENTACT_DATA_DIR") or ROOT / "data").resolve()
+DB_PATH = DATA_DIR / "agentact.duckdb"
 _LOCK = threading.RLock()
 
 SCHEMA = """

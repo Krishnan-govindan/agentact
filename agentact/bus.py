@@ -6,13 +6,14 @@ after a restart.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG = ROOT / "data" / "timeline.jsonl"
+LOG = Path(os.environ.get("AGENTACT_DATA_DIR") or ROOT / "data").resolve() / "timeline.jsonl"
 _LOCK = threading.Lock()
 _events: list[dict] = []
 _subscribers: list[Callable[[dict], None]] = []

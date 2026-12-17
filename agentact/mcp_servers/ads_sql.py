@@ -106,5 +106,42 @@ def resume_campaign(campaign_id: str, reason: str = "") -> dict:
     return _set_status(campaign_id, "active", reason)
 
 
+class BearerAuth:
+    """Every HTTP request must carry `Authorization: Bearer $ADS_MCP_TOKEN` (constant-time compare)."""
+
+    def __init__(self, app, token: str):
+        self.app, self.expected = app, f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            import hmac
+
+            got = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(got, self.expected):
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": b'{"error":"unauthorized"}'})
+                return
+        await self.app(scope, receive, send)
+
+
+def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="AgentAct reference MCP server for an ads database")
+    ap.add_argument("--http", type=int, metavar="PORT", help="serve streamable HTTP on PORT instead of stdio")
+    ap.add_argument("--host", default="127.0.0.1")
+    a = ap.parse_args()
+    if not a.http:
+        server.run("stdio")
+        return
+    token = os.environ.get("ADS_MCP_TOKEN", "")
+    if len(token) < 16:
+        raise SystemExit("Set ADS_MCP_TOKEN (16+ chars) before serving over HTTP; clients send it as a Bearer token.")
+    import uvicorn
+
+    uvicorn.run(BearerAuth(server.streamable_http_app(), token), host=a.host, port=a.http, log_level="warning")
+
+
 if __name__ == "__main__":
-    server.run("stdio")
+    main()
