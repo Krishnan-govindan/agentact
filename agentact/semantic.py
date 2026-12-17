@@ -27,8 +27,9 @@ import json
 import re
 from typing import Iterable, Literal, Optional
 
-import sqlglot
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+
+from .sql_dialects import transpile as to_dialect
 
 MEASURES = ["spend", "impressions", "clicks", "conversions", "revenue"]
 _MONEY = {"spend", "revenue"}
@@ -365,7 +366,7 @@ def compile_order(order, metric: Metric, mp: Mapping, dialect: str) -> str:
     group = ", ".join(str(i + 1) for i in range(len(dims)))
     sql = (f"SELECT {', '.join(dims)}, {', '.join(meas)}, ROUND(CAST({value} AS NUMERIC), 2) AS value\n"
            f"FROM {frm}\nWHERE {' AND '.join(where)}\nGROUP BY {group}\nHAVING {cond}\nORDER BY 1")
-    return sqlglot.transpile(sql, read="postgres", write=dialect)[0] if dialect != "postgres" else sql
+    return to_dialect(sql, dialect)
 
 
 def facts_sql(mp: Mapping, window: int, dialect: str) -> str:
@@ -381,7 +382,7 @@ def facts_sql(mp: Mapping, window: int, dialect: str) -> str:
            f"  SUM(CASE WHEN {t} < {now} - INTERVAL '{window} hours' AND {t} >= {now} - INTERVAL '{window + 24} hours'"
            f" THEN {cl} ELSE 0 END) * {window} / 24.0 AS base_clicks\n"
            f"FROM {frm}\nWHERE {active} AND {t} >= {now} - INTERVAL '{window + 24} hours'\nGROUP BY 1, 2")
-    return sqlglot.transpile(sql, read="postgres", write=dialect)[0] if dialect != "postgres" else sql
+    return to_dialect(sql, dialect)
 
 
 # ---- built-in mapping for the SYNTHETIC demo, so views and the semantic path work there too ----
@@ -662,7 +663,7 @@ def build_view(spec: dict, metrics: dict[str, Metric], vid: str, version: int = 
 
 
 def _t(sql: str, dialect: str) -> str:
-    return sqlglot.transpile(sql, read="postgres", write=dialect)[0] if dialect != "postgres" else sql
+    return to_dialect(sql, dialect)
 
 
 def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str) -> str:

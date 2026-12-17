@@ -1,0 +1,167 @@
+"""Postgres-style SQL -> the connected database's dialect, with the time functions fixed.
+
+The semantic layer writes every order and chart once, in Postgres SQL
+(`date_trunc('hour', now()) - INTERVAL '2 hours'`), and sqlglot translates it.
+sqlglot gets most dialects right but not the time arithmetic of a few, so those
+nodes are rewritten first:
+
+- SQLite:      no date_trunc  -> DATETIME(STRFTIME(...)) / DATE(x, modifiers)
+- SQL Server:  no INTERVAL    -> DATEADD(unit, -n, x); DATETRUNC needs 2022, so DATEADD/DATEDIFF
+- Oracle:      INTERVAL '720' HOUR overflows its 2-digit precision -> NUMTODSINTERVAL; TRUNC(x, fmt)
+- MySQL:       sqlglot's date_trunc emulation leans on year 0 -> DATE_FORMAT / DATE
+- BigQuery:    integer intervals (INTERVAL 2 HOUR); ISOWEEK (its WEEK starts on Sunday)
+- Every dialect, Postgres included: a / b divides as doubles (integer division made CTR 0)
+
+"Now" is UTC wherever the database lets us say so.
+"""
+from __future__ import annotations
+
+import sqlglot
+from sqlglot import exp
+
+_UNITS = {"MINUTE": "MINUTE", "MINUTES": "MINUTE", "HOUR": "HOUR", "HOURS": "HOUR", "DAY": "DAY",
+          "DAYS": "DAY", "WEEK": "WEEK", "WEEKS": "WEEK", "MONTH": "MONTH", "MONTHS": "MONTH",
+          "YEAR": "YEAR", "YEARS": "YEAR"}
+
+
+def _fn(name: str, *args) -> exp.Expression:
+    """A function written exactly as named (sqlglot will not reinterpret it)."""
+    return exp.Anonymous(this=name, expressions=[a if isinstance(a, exp.Expression) else exp.Literal.string(a)
+                                                 for a in args])
+
+
+def _unit(node) -> str | None:
+    u = node.args.get("unit")
+    return _UNITS.get((u.name if u is not None else "").upper())
+
+
+def _interval(node: exp.Interval) -> tuple[int, str] | None:
+    """INTERVAL '2 hours' parses as ('2', HOURS); returns (2, 'HOUR')."""
+    unit = _unit(node)
+    try:
+        n = int(float(node.this.name))
+    except (AttributeError, ValueError):
+        return None
+    return (n, unit) if unit else None
+
+
+def _sqlite_trunc(unit: str, x: exp.Expression):
+    if unit == "HOUR":
+        return _fn("DATETIME", _fn("STRFTIME", "%Y-%m-%d %H:00:00", x))
+    if unit == "MINUTE":
+        return _fn("DATETIME", _fn("STRFTIME", "%Y-%m-%d %H:%M:00", x))
+    mods = {"DAY": [], "WEEK": ["-6 days", "weekday 1"], "MONTH": ["start of month"], "YEAR": ["start of year"]}
+    return _fn("DATETIME", _fn("DATE", x, *mods[unit])) if unit in mods else None
+
+
+def _tsql_trunc(unit: str, x: exp.Expression):
+    day = exp.cast(exp.cast(x.copy(), "DATE"), "DATETIME2", dialect="tsql")
+    if unit in ("MINUTE", "HOUR"):
+        return _fn("DATEADD", exp.var(unit), _fn("DATEDIFF", exp.var(unit), exp.Literal.number(0), x),
+                   exp.Literal.number(0))
+    if unit == "DAY":
+        return day
+    if unit == "WEEK":  # Monday, whatever @@DATEFIRST says
+        back = exp.Neg(this=exp.Paren(this=exp.Mod(
+            this=exp.Paren(this=exp.Sub(this=exp.Add(this=_fn("DATEPART", exp.var("WEEKDAY"), x.copy()),
+                                                     expression=exp.var("@@DATEFIRST")),
+                                        expression=exp.Literal.number(2))),
+            expression=exp.Literal.number(7))))
+        return _fn("DATEADD", exp.var("DAY"), back, day)
+    if unit == "MONTH":
+        return exp.cast(_fn("DATEFROMPARTS", _fn("YEAR", x), _fn("MONTH", x.copy()), exp.Literal.number(1)),
+                        "DATETIME2", dialect="tsql")
+    if unit == "YEAR":
+        return exp.cast(_fn("DATEFROMPARTS", _fn("YEAR", x), exp.Literal.number(1), exp.Literal.number(1)),
+                        "DATETIME2", dialect="tsql")
+    return None
+
+
+def _oracle_trunc(unit: str, x: exp.Expression):
+    fmt = {"MINUTE": "MI", "HOUR": "HH24", "DAY": "DD", "WEEK": "IW", "MONTH": "MM", "YEAR": "YYYY"}.get(unit)
+    return _fn("TRUNC", x, fmt) if fmt else None
+
+
+def _mysql_trunc(unit: str, x: exp.Expression):
+    if unit in ("MINUTE", "HOUR"):
+        fmt = "%Y-%m-%d %H:%i:00" if unit == "MINUTE" else "%Y-%m-%d %H:00:00"
+        return _fn("TIMESTAMP", _fn("DATE_FORMAT", x, fmt))
+    if unit == "DAY":
+        return _fn("TIMESTAMP", _fn("DATE", x))
+    if unit == "WEEK":
+        return _fn("TIMESTAMP", _fn("DATE_SUB", _fn("DATE", x),
+                                    exp.Interval(this=_fn("WEEKDAY", x.copy()), unit=exp.var("DAY"))))
+    if unit == "MONTH":
+        return _fn("TIMESTAMP", _fn("DATE_FORMAT", x, "%Y-%m-01"))
+    if unit == "YEAR":
+        return _fn("TIMESTAMP", _fn("DATE_FORMAT", x, "%Y-01-01"))
+    return None
+
+
+def _bigquery_trunc(unit: str, x: exp.Expression):
+    # BigQuery's WEEK starts on Sunday; Postgres (and every other dialect here) on Monday
+    return _fn("TIMESTAMP_TRUNC", x, exp.var("ISOWEEK")) if unit == "WEEK" else None
+
+
+_TRUNC = {"sqlite": _sqlite_trunc, "tsql": _tsql_trunc, "oracle": _oracle_trunc, "mysql": _mysql_trunc,
+          "bigquery": _bigquery_trunc}
+_NOW = {"tsql": lambda: _fn("SYSUTCDATETIME"), "oracle": lambda: _fn("SYS_EXTRACT_UTC", exp.var("SYSTIMESTAMP")),
+        "mysql": lambda: _fn("UTC_TIMESTAMP")}
+
+
+def _shift(dialect: str, x: exp.Expression, n: int, unit: str):
+    """x + n units (n may be negative), or None to keep sqlglot's own rendering."""
+    if dialect == "tsql":
+        return _fn("DATEADD", exp.var(unit), exp.Literal.number(n), x)
+    if dialect == "oracle":
+        fn = "NUMTOYMINTERVAL" if unit in ("MONTH", "YEAR") else "NUMTODSINTERVAL"
+        return exp.Add(this=x, expression=_fn(fn, exp.Literal.number(n), unit))
+    if dialect == "bigquery":
+        iv = exp.Interval(this=exp.Literal.number(abs(n)), unit=exp.var(unit))
+        return exp.Sub(this=x, expression=iv) if n < 0 else exp.Add(this=x, expression=iv)
+    return None
+
+
+def _float_division(tree: exp.Expression) -> None:
+    """a / b divides integers as integers in Postgres, SQLite and SQL Server: CTR and CVR
+    (clicks / impressions, conversions / clicks) would always be 0. Divide as doubles."""
+    for node in tree.find_all(exp.Div):
+        if not isinstance(node.this, exp.Cast):
+            node.set("this", exp.cast(node.this, "DOUBLE"))
+
+
+def _rewrite(tree: exp.Expression, dialect: str) -> exp.Expression:
+    trunc, now = _TRUNC.get(dialect), _NOW.get(dialect)
+    # CAST(x AS NUMERIC) is exact in Postgres, but a bare DECIMAL has scale 0 in SQL Server,
+    # MySQL, Snowflake and ClickHouse: a CPA of 28.47 would read 28. Use a double instead.
+    for node in tree.find_all(exp.Cast):
+        if node.to.this == exp.DataType.Type.DECIMAL and not node.to.expressions:
+            node.set("to", exp.DataType.build("DOUBLE"))
+    if now:
+        for node in list(tree.find_all(exp.CurrentTimestamp)):
+            node.replace(now())
+    if trunc:  # innermost first, so nested truncs are already rewritten when their parent is
+        for node in reversed(list(tree.find_all(exp.TimestampTrunc, exp.DateTrunc))):
+            unit = _unit(node)
+            new = trunc(unit, node.this.copy()) if unit else None
+            if new is not None:
+                node.replace(new)
+    if dialect in ("tsql", "oracle", "bigquery"):
+        for node in reversed(list(tree.find_all(exp.Sub, exp.Add))):
+            iv = node.expression
+            if isinstance(iv, exp.Interval) and (parsed := _interval(iv)):
+                n, unit = parsed
+                new = _shift(dialect, node.this.copy(), -n if isinstance(node, exp.Sub) else n, unit)
+                if new is not None:
+                    node.replace(new)
+    return tree
+
+
+def transpile(sql: str, dialect: str) -> str:
+    """Postgres SQL (as the semantic layer writes it) in the target dialect."""
+    dialect = (dialect or "postgres").lower()
+    tree = sqlglot.parse_one(sql, read="postgres")
+    _float_division(tree)
+    if dialect in ("postgres", "postgresql"):
+        return tree.sql(dialect="postgres")
+    return _rewrite(tree, dialect).sql(dialect=dialect)
