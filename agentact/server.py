@@ -424,7 +424,7 @@ async def semantics():
 
     return {"in_use": name,
             "metrics": [{**m.model_dump(), "unit": sem.unit_of(m)} for m in parsed["metrics"].values()],
-            "views": [v.model_dump() for v in parsed["views"].values()]}
+            "views": [v.model_dump() for v in parsed["views"].values() if not v.dashboard]}  # call charts: /calls
 
 
 class MetricIn(BaseModel):
@@ -492,6 +492,132 @@ async def views():
     from . import connect
 
     return {"views": await connect.view_data()}
+
+
+# ---- calls: describe it on the call, the agent builds it live (admin only; see security.py) ----
+
+_NAME_RE = r"^[A-Za-z0-9 .'\-]{1,60}$"
+
+
+class CallIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    preset: str = Field(default="client", pattern=r"^(client|board|internal)$")
+    host: str = Field(default="Owner", pattern=_NAME_RE)
+
+
+class RolesIn(BaseModel):
+    participants: dict[str, str] = Field(max_length=50)
+
+
+class LineIn(BaseModel):
+    speaker: str = Field(default="Unknown", max_length=60)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class TranscriptIn(BaseModel):
+    text: str | None = Field(default=None, max_length=100_000)  # pasted or uploaded .txt/.vtt/.srt
+    lines: list[LineIn] | None = Field(default=None, max_length=500)
+
+
+def _call_or_404(cid: str) -> dict:
+    from . import calls
+
+    state = calls.get(cid)
+    if state is None:
+        raise HTTPException(404, "no such call")
+    return state
+
+
+@app.get("/calls")
+async def calls_list():
+    from . import calls
+
+    return {"calls": calls.list_calls(), "presets": {k: v["label"] for k, v in calls.PRESETS.items()}}
+
+
+@app.post("/calls")
+async def calls_new(body: CallIn):
+    from . import calls, connect
+    from .agents import listener
+
+    state = calls.new_call(body.title, body.preset, body.host)
+    rec = {"kind": "call", "id": state["id"], "version": 1, "title": state["title"], "preset": state["preset"],
+           "dashboard": state["dashboard"], "status": "live", "effective_from": state["created"]}
+    record = (f"CALL {state['id']} · {calls.PRESETS[state['preset']]['label']} · {state['title']}\n"
+              f"Host: {state['host']} (owner). Its charts are on dashboard {state['dashboard']}.\nJSON: {json.dumps(rec)}")
+    asyncio.get_running_loop().create_task(connect._save(record, state["id"], quiet=True))
+    bus.emit("listener", "call started", f"{state['id']} ({state['preset']}) -> dashboard {state['dashboard']}",
+             call=state["id"])
+    return listener.summary(state)
+
+
+@app.get("/calls/{cid}")
+async def calls_get(cid: str):
+    from .agents import listener
+
+    return listener.summary(_call_or_404(cid))
+
+
+@app.get("/calls/{cid}/views")
+async def calls_views(cid: str):
+    from . import connect
+
+    state = _call_or_404(cid)
+    return {"views": await connect.view_data(state["dashboard"])}
+
+
+@app.post("/calls/{cid}/participants")
+async def calls_roles(cid: str, body: RolesIn):
+    from . import calls
+    from .agents import listener
+
+    _call_or_404(cid)
+    try:
+        return listener.summary(calls.set_roles(cid, body.participants))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/calls/{cid}/transcript")
+async def calls_transcript(cid: str, body: TranscriptIn):
+    """Lines (live) or a pasted transcript; handled in the background, in order. Returns at once."""
+    from . import calls
+    from .agents import listener
+
+    state = _call_or_404(cid)
+    if state["status"] != "live":
+        raise HTTPException(409, "this call has ended")
+    lines = [ln.model_dump() for ln in body.lines or []] + calls.parse_transcript(body.text or "")
+    if not lines:
+        raise HTTPException(400, "no transcript lines")
+
+    async def job():
+        try:
+            await listener.hear(cid, lines)
+        except Exception as exc:
+            bus.emit("listener", "failed", f"{cid}: {type(exc).__name__}: {str(exc)[:160]}", call=cid)
+
+    asyncio.get_running_loop().create_task(job())
+    return {"accepted": len(lines), "speakers": sorted({ln["speaker"] for ln in lines})}
+
+
+@app.post("/calls/{cid}/end")
+async def calls_end(cid: str):
+    from . import calls, connect
+    from .agents import listener
+
+    _call_or_404(cid)
+    state = calls.end(cid)
+    asks = [f for f in state.get("feed", []) if f.get("outcome")]
+    rec = {"kind": "call", "id": cid, "version": 2, "title": state["title"], "preset": state["preset"],
+           "dashboard": state["dashboard"], "status": "ended", "effective_from": state["ended"]}
+    record = (f"CALL {cid} · ended · {state['title']}\n{len(asks)} request(s) handled; charts on {state['dashboard']}; "
+              f"{sum(1 for a in asks if a.get('outcome') == 'proposal')} proposal(s) and "
+              f"{sum(1 for a in asks if a.get('outcome') == 'for_owner')} request(s) left for the owner.\n"
+              f"JSON: {json.dumps(rec)}")
+    asyncio.get_running_loop().create_task(connect._save(record, cid, quiet=True))
+    bus.emit("listener", "call ended", f"{cid}: {len(asks)} request(s) handled", call=cid)
+    return listener.summary(state)
 
 
 _OVERVIEW: dict = {}

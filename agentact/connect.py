@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 
@@ -25,7 +26,7 @@ def _now() -> str:
 async def current() -> tuple[str, dict]:
     """(connection in use, parsed semantics) recalled from Cognee at runtime."""
     items = await memory.recall_items("connection in use, table mappings and metric definitions",
-                                      ["semantics"], top_k=80)
+                                      ["semantics"], top_k=200)
     parsed = sem.parse(i.text for i in items)
     metrics = sem.parse(sem.default_metric_records())["metrics"]
     metrics.update(parsed["metrics"])
@@ -37,9 +38,20 @@ async def current() -> tuple[str, dict]:
     return parsed["source"] or "demo", parsed
 
 
-async def _save(record: str, rec_id: str) -> None:
+async def _save(record: str, rec_id: str, quiet: bool = False) -> None:
+    """quiet: keep the record text off the timeline (call records hold what people said)."""
     await memory.remember_text(record, "semantics", self_improvement=False)
-    bus.emit("intake", "saved to memory", f"{rec_id} -> semantics", dataset="semantics", record=record)
+    bus.emit("intake", "saved to memory", f"{rec_id} -> semantics", dataset="semantics",
+             **({} if quiet else {"record": record}))
+
+
+def metrics_for(parsed: dict, dashboard: str | None = None) -> dict:
+    """Every metric a chart may use: the global ones, plus its call's own (call-scoped) ones."""
+    call = sem.call_of_dashboard(dashboard)
+    return {**parsed["metrics"], **(parsed.get("scoped_metrics", {}).get(f"call:{call}", {}) if call else {})}
+
+
+_VIEW_LOCK = asyncio.Lock()  # one chart at a time, so ids never collide (owner and a call at once)
 
 
 async def propose_mapping(name: str) -> sem.Mapping:
@@ -104,32 +116,55 @@ async def map_column(role: str, column: str, words: str = "") -> str:
     return f"Got it: on {name}, {role} is now {column}. The next check uses it."
 
 
-def _latest_view(parsed: dict) -> sem.View | None:
-    views = list(parsed["views"].values())
+def _latest_view(parsed: dict, dashboard: str | None = None) -> sem.View | None:
+    views = [v for v in parsed["views"].values() if v.dashboard == dashboard]
     return max(views, key=lambda v: (v.effective_from or "", int(v.id.split("-")[1]))) if views else None
 
 
-async def define_view(spec: dict, words: str = "", view_id: str | None = None, refine: bool = False) -> str:
+async def define_view(spec: dict, words: str = "", view_id: str | None = None, refine: bool = False,
+                      dashboard: str | None = None, said_by: str | None = None, quote: str | None = None,
+                      result: dict | None = None) -> str:
     """Add a chart (or change one: refine=True, the named view or else the newest) from what was said.
 
     Every word resolves through the semantic layer (semantic.build_view); unknown metric
     words become a placeholder, never a guess. The reply reads back what was understood and,
-    when the chart has a flag, which rows are flagged right now.
+    when the chart has a flag, which rows are flagged right now. On a call (dashboard D-n),
+    the chart records who asked and their words, refines the call's newest chart, and the
+    same request said twice is not added twice. `result`, if given, gets the view id and outcome.
     """
+    async with _VIEW_LOCK:
+        return await _define_view(spec, words, view_id, refine, dashboard, said_by, quote,
+                                  result if result is not None else {})
+
+
+async def _define_view(spec, words, view_id, refine, dashboard, said_by, quote, result) -> str:
     name, parsed = await current()
-    metrics = parsed["metrics"]
+    metrics = metrics_for(parsed, dashboard)
     base = None
     if refine:
-        base = parsed["views"].get(str(view_id or "").upper()) if view_id else _latest_view(parsed)
+        base = parsed["views"].get(str(view_id or "").upper()) if view_id else _latest_view(parsed, dashboard)
+        if base and base.dashboard != dashboard:
+            base = None  # a call changes only its own charts; the owner's main dashboard only its own
         if not base:
-            return f"There is no chart {view_id} to change." if view_id else "There is no chart to change yet."
+            result["outcome"] = "no_chart"
+            return f"There is no chart {view_id} to change here." if view_id else "There is no chart to change yet."
     n = 1 + max([int(k.split("-")[1]) for k in parsed.get("view_ids") or parsed["views"]] or [0])
     v, notes = sem.build_view(dict(spec or {}), metrics, vid=base.id if base else f"V-{n}",
                               version=(base.version + 1) if base else 1, base=base)
     if v is None:
+        result["outcome"] = "refused"
         return " ".join(notes)
+    if dashboard and not base:
+        same = [o for o in parsed["views"].values() if o.dashboard == dashboard and sem.view_key(o) == sem.view_key(v)]
+        if same:
+            result.update(outcome="duplicate", view_id=same[0].id)
+            return f"That chart is already on the dashboard as {same[0].id} ('{same[0].title}')."
+    v.dashboard = dashboard or (base.dashboard if base else None)
+    if said_by:
+        v.said_by, v.quote = said_by[:60], (quote or words)[:300]
     v.effective_from = _now()
-    await _save(sem.render_view(v, words, metrics), v.id)
+    await _save(sem.render_view(v, words, metrics), v.id, quiet=bool(v.dashboard))
+    result.update(outcome="updated" if base else "added", view_id=v.id)
     reply = (f"{'Updated' if base else 'Added'} the chart '{v.title}' ({v.id}): "
              f"{sem.describe_view(v, metrics)}.")
     if notes:
@@ -154,7 +189,7 @@ async def define_view(spec: dict, words: str = "", view_id: str | None = None, r
 async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
     """A view with its rows, units and SQL. Placeholder terms are re-resolved, so a chart
     waiting for a definition fills in as soon as that metric exists."""
-    metrics = parsed["metrics"]
+    metrics = metrics_for(parsed, v.dashboard)
     ids, missing = list(v.metrics), []
     for t in v.missing:
         mid = sem.resolve_metric(t, metrics)
@@ -182,15 +217,17 @@ async def _view_payload(v: sem.View, parsed: dict, name: str, mp, src) -> dict:
             "rows": rows, "error": err, "connection": name, "sql": sql}
 
 
-async def view_data() -> list[dict]:
-    """Every saved view with its data, computed on the connection in use."""
+async def view_data(dashboard: str | None = None) -> list[dict]:
+    """The saved views of one dashboard (None: the owner's main one) with their data,
+    computed on the connection in use."""
     name, parsed = await current()
     mp = parsed["mappings"].get(name)
-    if not parsed["views"]:
+    views = [v for v in parsed["views"].values() if v.dashboard == dashboard]
+    if not views:
         return []
     src = sources.get_source(name)
     return [await _view_payload(v, parsed, name, mp, src)
-            for v in sorted(parsed["views"].values(), key=lambda x: int(x.id.split("-")[1]))]
+            for v in sorted(views, key=lambda x: int(x.id.split("-")[1]))]
 
 
 async def remove_view(view_id: str) -> str:
@@ -222,19 +259,27 @@ async def table_columns() -> dict:
 
 
 async def define_metric(mid: str, expr: str, label: str = "", undefined_breaches: bool = False,
-                        words: str = "", unit: str | None = None, synonyms: list[str] | None = None) -> str:
+                        words: str = "", unit: str | None = None, synonyms: list[str] | None = None,
+                        scope: str | None = None, said_by: str = "owner") -> str:
+    """Add or change a metric. scope "call:CALL-n": only that call's charts use it (an analyst on
+    a call); the Watcher, standing orders and other calls keep the global definition."""
     _, parsed = await current()
-    prev = parsed["metrics"].get(mid)
+    prev = (parsed.get("scoped_metrics", {}).get(scope, {}) if scope else parsed["metrics"]).get(mid)
     same = prev is not None and prev.expr.replace(" ", "") == expr.replace(" ", "")
     unit = unit or (prev.unit if same else None) or sem.infer_unit(expr)
     syn = list(dict.fromkeys([*(prev.synonyms if prev else []), *[s.strip() for s in synonyms or [] if s.strip()]]))[:12]
     mt = sem.Metric(id=mid, expr=expr, label=label or (prev.label if prev else mid.replace("_", " ").capitalize()),
                     undefined_breaches=undefined_breaches, unit=unit, better=prev.better if prev else None,
-                    synonyms=syn, version=(prev.version + 1) if prev else 1, effective_from=_now())
-    await _save(sem.render_metric(mt, words), f"METRIC {mid}")
-    reply = f"Defined {sem.short_name(mt)} as {expr} ({unit}). Orders and charts on {mid} use this definition from now on."
+                    synonyms=syn, scope=scope, version=(prev.version + 1) if prev else 1, effective_from=_now())
+    await _save(sem.render_metric(mt, words, said_by), f"METRIC {mid}", quiet=bool(scope))
+    if scope:
+        reply = (f"Defined {sem.short_name(mt)} as {expr} ({unit}) for {scope.split(':', 1)[1]} only. "
+                 "The owner's standing orders and other calls keep the global definition.")
+    else:
+        reply = f"Defined {sem.short_name(mt)} as {expr} ({unit}). Orders and charts on {mid} use this definition from now on."
+    call_dash = sem.dashboard_of_call(scope.split(":", 1)[1]) if scope else None
     filled = [v for v in parsed["views"].values()
-              if any(sem.resolve_metric(t, {mid: mt}) for t in v.missing)]
+              if (not scope or v.dashboard == call_dash) and any(sem.resolve_metric(t, {mid: mt}) for t in v.missing)]
     if filled:
         reply += f" The chart{'s' if len(filled) > 1 else ''} {', '.join(repr(v.title) for v in filled)} can show it now."
     return reply

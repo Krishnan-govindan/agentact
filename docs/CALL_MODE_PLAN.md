@@ -142,32 +142,49 @@ channel over 720 h, with the channel whose CVR is under 0.02 flagged in SQL.
 Unit tests cover the resolver, threshold normalization and `view_sql` v2 in
 every tested dialect; an eval case goes in `evals/cases.yaml`.
 
-## Phase J: calls, pasted transcripts, the Listener, dashboards
+## Phase J: calls, pasted transcripts, the Listener, dashboards (built)
 
-- **Records.** `CALL` (id, title, preset, participants with roles, status) and
-  `DASHBOARD` D-n (title, call, view ids, status `building` | `done`) in the
-  `semantics` dataset, versioned like the others.
-- **Endpoints.** `POST /calls` (create, with a preset),
-  `POST /calls/{id}/transcript`, `POST /calls/{id}/participants` (set roles),
-  `POST /calls/{id}/end`. Admin token or the call's own link token.
-- **Listener** (`agents/listener.py`). Keeps the last ~2 minutes of
-  transcript per call. A cheap prefilter (the semantic glossary, numbers and
-  chart words) skips small talk without an LLM call. Otherwise it extracts
-  `asks: [{type, speaker, quote, view_spec | refine_of | metric_def | question}]`
-  with types `view`, `refine`, `define_metric`, `map_column`, `question`,
-  `watch`, `action_request`.
-- **Refine, don't duplicate.** "Actually make that 60 days" creates version 2
-  of the same V-n. Asks are deduplicated on their normalized spec.
-- **Placeholder tiles.** An unknown term ("qualified leads") makes a
-  `needs_definition` view that fills in when someone with the right role
-  defines it.
-- **UI.** A call panel: paste or upload a transcript, see participants and
-  roles, the live dashboard with a "Building live" badge, each tile's quote
-  and speaker, and its SQL behind a "Show SQL" toggle.
+- **State.** A call's participants, roles, feed and recent lines live in
+  `data/calls/CALL-n.json`, and every line heard in `CALL-n.transcript.jsonl`
+  (gitignored). Transcripts never go into Cognee or onto the timeline. Cognee
+  gets a `CALL` record when the call starts and ends, the call's charts (VIEW
+  records on dashboard `D-n`, with who asked and their words) and an
+  analyst's call-only metrics. A dashboard is the set of views with
+  `dashboard: D-n`, so there is no separate record to keep in step.
+- **Endpoints** (admin only, also in public demo mode): `GET/POST /calls`,
+  `GET /calls/{id}`, `GET /calls/{id}/views`, `POST /calls/{id}/participants`,
+  `POST /calls/{id}/transcript` (lines, or pasted `.txt`/`.vtt`/`.srt` text;
+  handled in the background, in order), `POST /calls/{id}/end`. The main
+  dashboard and the semantics list leave call charts out. A per-call link
+  token is left for later.
+- **Listener** (`agents/listener.py`). Five new lines per pass, with the 12
+  before them as context and the call's charts listed for references. A word
+  check (metric words and synonyms, breakdowns, chart and action words,
+  numbers) skips small talk without an LLM call. The LLM returns asks of type
+  `view`, `refine`, `definition`, `mapping`, `question`, `watch` or
+  `action_request`; each still goes through the semantic layer.
+- **Roles.** The speaker label on the line picks the role; a name the LLM
+  claims only counts if that person spoke in those lines. Owner definitions are
+  global; an analyst's apply to that call only (`scope: call:CALL-n`, which the
+  Watcher never sees); a guest's, and any definition that can't be written
+  from the five measures, are kept as proposals. Column mappings from a call
+  are always proposals, since they change what the Watcher reads. Requests to
+  watch or act are kept for the owner and never carried out.
+- **Refine, don't duplicate.** "Make that first chart the last 14 days" makes
+  a new version of the call's chart it means; the same request said twice
+  returns the existing chart.
+- **UI.** A Calls tab: start a call (preset, host), set roles, paste or upload
+  a transcript, the Listener's feed (outcome, speaker, role, quote, reply) and
+  the live dashboard ("Building live" while it works), each chart showing who
+  asked.
 
-**Check:** a sample client-call transcript (`data/sample_call.txt`) builds D-1
-with at least 3 tiles and 1 placeholder; a guest's "conversions means leads"
-appears as a proposal and does not change the global metric.
+**Checked:** `data/sample_call.txt` (13 lines) with the real LLM built 4 charts
+on D-1, one of them a placeholder for "qualified leads", refined the first
+chart, kept the guest's "conversions means qualified leads" as a proposal, and
+left "just pause it" for the owner. It took 59 s, about 8 s a chart: most of
+that is memory writes and recalls per chart. Phase K's ~5 s target needs that
+path to be faster (for example, cache the semantics between passes and save
+charts in the background).
 
 ## Phase K: live mic and meeting-tab audio
 

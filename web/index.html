@@ -133,6 +133,14 @@
   .vtable th, .vtable td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); } .vtable tr.bad td { color: var(--red); }
   .vdelta { font-size: 11px; margin-left: 4px; }
   .vsql summary { cursor: pointer; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .vquote { font-size: 12px; color: var(--muted); font-style: italic; margin: 2px 0 6px; }
+  .callgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .callbar { gap: 8px; align-items: center; margin-bottom: 8px; } .callnew { margin: 0 0 10px; }
+  #callText { width: 100%; box-sizing: border-box; }
+  .cfeed { padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,.18); border: 1px solid var(--line); margin-bottom: 6px; font-size: 12px; }
+  .cfeed small { color: var(--muted); } .creply { margin-top: 3px; }
+  .co-ok { color: var(--green); } .co-bad { color: var(--red); } .co-warn { color: var(--amber); } .co-info { color: var(--watcher); } .co-mute { color: var(--muted); }
+  .lane-listener { border-left-color: #f0abfc; } .lane-listener .agent { color: #f0abfc; }
   .vsql pre { font-size: 11px; white-space: pre-wrap; background: rgba(0,0,0,.25); padding: 8px; border-radius: 8px; }
   #connMap b { color: #c4b5fd; }
   .semh { font-size: 13px; margin: 14px 0 8px; } .semh small { color: var(--muted); font-weight: 400; }
@@ -272,6 +280,7 @@
         <button class="sel" data-tab="tl">Agent timeline</button>
         <button data-tab="graph">Graph</button>
         <button data-tab="dash">Dashboards</button>
+        <button data-tab="calls">Calls</button>
         <button data-tab="sem">Semantics</button>
         <button data-tab="actions">Action log</button>
       </div>
@@ -285,6 +294,42 @@
       </div>
       <div id="tab-dash" hidden><div id="views"><div class="empty">Loading charts…</div></div>
         <div class="note">Say "show CPM by channel for the last 24 hours" or "plot CPA by hour for today" to add a chart. Charts are kept in Cognee.</div></div>
+      <div id="tab-calls" hidden>
+        <div class="row callbar">
+          <select id="callSel"></select> <span id="callBadge" class="vchip"></span>
+          <button id="callEnd" class="danger" hidden>End call</button>
+        </div>
+        <details id="callNewBox" class="callnew"><summary>New call</summary>
+          <div class="row">
+            <input id="callTitle" placeholder="Title, e.g. Acme Q4 review" maxlength="120">
+            <select id="callPreset"><option value="client">Client call</option><option value="board">Board / exec meeting</option><option value="internal">Internal team call</option></select>
+            <input id="callHost" placeholder="Your name" value="Owner" maxlength="60">
+            <button id="callNew" class="primary">Start</button>
+          </div>
+        </details>
+        <div id="callBody" hidden>
+          <div class="callgrid">
+            <div>
+              <h3 class="semh">People <small>the speaker label decides the role</small></h3>
+              <div id="callPeople"></div>
+              <div class="row" style="margin-top:6px"><input id="callPerson" placeholder="Name" maxlength="60">
+                <select id="callRole"><option>guest</option><option>analyst</option><option>owner</option></select>
+                <button id="callAddPerson">Add</button></div>
+              <h3 class="semh">Transcript <small>paste, or upload .txt, .vtt or .srt</small></h3>
+              <textarea id="callText" rows="7" placeholder="Dana: Show spend and conversions by channel, last 30 days. Flag anything under 2%."></textarea>
+              <div class="row"><input type="file" id="callFile" accept=".txt,.vtt,.srt,text/plain,text/vtt">
+                <button id="callSend" class="primary">Send to the Listener</button></div>
+              <h3 class="semh">What the Listener did</h3>
+              <div id="callFeed"></div>
+            </div>
+            <div>
+              <h3 class="semh">Live dashboard <small id="callDash"></small></h3>
+              <div id="callViews"></div>
+            </div>
+          </div>
+        </div>
+        <div class="note">Transcripts stay on this server (data/calls), never in memory or on the timeline. Anyone can ask for a chart; an analyst's definitions apply to this call only; a guest's are kept as proposals; nothing is paused or changed from a call.</div>
+      </div>
       <div id="tab-sem" hidden>
         <h3 class="semh">Metrics <small>business terms: spend, impressions, clicks, conversions, revenue</small></h3>
         <table class="semtable"><thead><tr><th>Id</th><th>Label</th><th>Definition</th><th></th></tr></thead><tbody id="semMetrics"></tbody></table>
@@ -393,8 +438,9 @@ async function approve(id, decision) {
 
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
-  ["tl", "graph", "dash", "sem", "actions"].forEach(t => $("tab-" + t).hidden = t !== b.dataset.tab);
+  ["tl", "graph", "dash", "calls", "sem", "actions"].forEach(t => $("tab-" + t).hidden = t !== b.dataset.tab);
   if (b.dataset.tab === "dash") loadViews();
+  if (b.dataset.tab === "calls") loadCalls();
   if (b.dataset.tab === "sem") loadSemantics();
   if (b.dataset.tab === "graph" && !$("graphFrame").src) loadGraph();
 });
@@ -634,6 +680,7 @@ function toastFor(ev) {
 }
 function addEvent(ev) {
   try { toastFor(ev); } catch (e) {}
+  try { callEvent(ev); } catch (e) {}
   const teamwork = ["team", "watcher", "investigator", "guard", "actor"].includes(ev.agent);
   if (ev.agent === "team" && ev.step === "tick") {
     group = {ts: ev.ts, events: [], breaches: [], guard: "", actor: [], dry: "", el: null};
@@ -761,8 +808,8 @@ function rowLabel(v, r) {
   return v.by === "hour" ? s.slice(5, 13).replace("T", " ") + "h" : s.slice(5, 10);
 }
 function panelSVG(v, rows, m, i, ctx) {
-  const {unit, better, name, flagName, flagUnit} = ctx;
-  const key = "m_" + m, vals = rows.map(r => Number(r[key]) || 0), solo = (v.metrics || []).length === 1;
+  const {unit, better, name, flagName, flagUnit, narrow} = ctx;
+  const key = "m_" + m, vals = rows.map(r => Number(r[key]) || 0), solo = (v.metrics || []).length === 1 && !narrow;
   const thr = v.flag && v.flag.metric === m ? Number(v.flag.threshold) : null;
   const max = Math.max(1e-9, ...vals, thr !== null ? thr * 1.15 : 0);
   const W = solo ? 900 : 520, H = solo ? 190 : 150, P = 24, gid = `g${v.id}-${i}`;
@@ -792,7 +839,8 @@ function panelSVG(v, rows, m, i, ctx) {
   }
   return `<div class="vpanel"><div class="vptitle">${esc(name)}</div><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(name)}"><defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs>${body}</svg></div>`;
 }
-function chartHTML(v) {
+function chartHTML(v, opts) {
+  const narrow = !!(opts && typeof opts === "object" && opts.narrow);
   const metrics = v.metrics || (v.metric ? [v.metric] : []), missing = v.missing || [];
   const units = v.units || {}, better = v.better || {}, names = v.names || {};
   const nm = m => names[m] || m.toUpperCase();
@@ -805,7 +853,8 @@ function chartHTML(v) {
   const ph = missing.length ? `<div class="vplaceholder">Adding tile… needs a definition for ${missing.map(t => `<b>${esc(t)}</b>`).join(", ")}. ` +
     `Say "define ${esc(missing[0])} as …" using spend, impressions, clicks, conversions or revenue.</div>` : "";
   const sql = v.sql ? `<details class="vsql"><summary>Show SQL</summary><pre>${esc(v.sql)}</pre></details>` : "";
-  const wrap = body => `<div class="chart${missing.length ? " awaiting" : ""}">${head}${ph}${body}${sql}</div>`;
+  const said = v.quote ? `<div class="vquote">“${esc(v.quote)}” — ${esc(v.said_by || "")}</div>` : "";
+  const wrap = body => `<div class="chart${missing.length ? " awaiting" : ""}">${head}${said}${ph}${body}${sql}</div>`;
   if (v.error) return wrap(`<div class="empty">${esc(v.error)}</div>`);
   if (!metrics.length) return wrap("");
   const rows = v.rows || [];
@@ -813,7 +862,7 @@ function chartHTML(v) {
   const flagUnit = v.flag ? units[v.flag.metric] : null, flagName = v.flag ? nm(v.flag.metric) : "";
   const flagged = rows.filter(r => Number(r.flagged) === 1);
   const extraFlagCol = v.flag && !metrics.includes(v.flag.metric);
-  const note = v.flag ? `<div class="vflagnote">${flagged.length ? "Flagged: " + flagged.slice(0, 8).map(r =>
+  const note = v.flag ? `<div class="vflagnote"${flagged.length ? "" : ' style="color:var(--muted)"'}>${flagged.length ? "Flagged: " + flagged.slice(0, 8).map(r =>
     `<b>${esc(rowLabel(v, r))}</b> (${esc(flagName)} ${fmtU(flagUnit, r.flag_value)})`).join(", ") : "Nothing flagged right now."}</div>` : "";
   let body;
   if (v.chart === "kpi") {
@@ -829,12 +878,93 @@ function chartHTML(v) {
         `${extraFlagCol ? `<td>${fmtU(flagUnit, r.flag_value)}</td>` : ""}</tr>`).join("") + `</tbody></table>`;
   } else {
     body = `<div class="vpanels">` + metrics.map((m, i) => panelSVG(v, rows, m, i,
-      {unit: units[m], better: better[m], name: nm(m), flagName, flagUnit})).join("") + `</div>`;
+      {unit: units[m], better: better[m], name: nm(m), flagName, flagUnit, narrow})).join("") + `</div>`;
   }
   const short = v.compare === "previous_period" && rows.every(r => Number(r.p_full) === 0)
     ? `<div class="empty" style="font-size:12px">Not enough history yet for the ${esc(spanTxt(v.window_hours))} before, so no comparison.</div>` : "";
   return wrap(body + note + short);
 }
+// ---- calls: describe it on the call, the Listener builds the dashboard live ----
+let callId = null, callPoll = null, callDeb = null;
+const CALL_OUT = {added: ["Chart added", "ok"], updated: ["Chart changed", "ok"], duplicate: ["Already on the dashboard", "mute"],
+  refused: ["Not added", "bad"], no_chart: ["No chart to change", "bad"], proposal: ["Proposal", "warn"],
+  defined: ["Defined", "ok"], defined_for_call: ["Defined for this call", "ok"], answered: ["Answered", "info"],
+  for_owner: ["For the owner", "warn"], error: ["Error", "bad"]};
+function feedHTML(f) {
+  const [label, cls] = CALL_OUT[f.outcome] || [f.outcome || f.type, "mute"];
+  const who = f.speaker ? `${esc(f.speaker)} (${esc(f.role)})` : "";
+  return `<div class="cfeed"><div><b class="co-${cls}">${esc(label)}</b>${f.view_id ? ` <span class="vchip">${esc(f.view_id)}</span>` : ""}` +
+    ` <small>${who} · ${esc(f.type)} · ${esc(String(f.ts || "").slice(11, 19))}</small></div>` +
+    (f.quote ? `<div class="vquote">“${esc(f.quote)}”</div>` : "") + (f.reply ? `<div class="creply">${esc(f.reply)}</div>` : "") + `</div>`;
+}
+async function loadCalls(select) {
+  try {
+    const r = await api("/calls");
+    $("callSel").innerHTML = r.calls.length ? r.calls.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.title)} · ${esc(c.status)}</option>`).join("")
+      : `<option value="">No calls yet</option>`;
+    if (select) callId = select; else if (!callId && r.calls.length) callId = r.calls[0].id;
+    if (callId) $("callSel").value = callId;
+    $("callNewBox").open = !r.calls.length;
+    await loadCall();
+  } catch (e) { $("callFeed").innerHTML = `<div class="empty">Calls unavailable: ${esc(e.message)}</div>`; }
+}
+async function loadCall() {
+  $("callBody").hidden = !callId; $("callEnd").hidden = !callId;
+  if (!callId) return;
+  const [c, v] = await Promise.all([api(`/calls/${callId}`), api(`/calls/${callId}/views`)]);
+  const live = c.status === "live";
+  $("callBadge").textContent = !live ? "ended" : c.busy ? "● Building live" : "● Live";
+  $("callBadge").className = "vchip" + (c.busy ? " flag" : "");
+  $("callEnd").disabled = !live; $("callSend").disabled = !live;
+  $("callDash").textContent = `${c.dashboard} · ${c.preset_label} · ${c.lines} line(s) heard`;
+  $("callPeople").innerHTML = Object.entries(c.participants).map(([n, r]) => `<span class="vchip">${esc(n)} · ${esc(r)}</span>`).join(" ") +
+    ` <span class="vchip">everyone else · ${c.preset === "internal" ? "analyst" : "guest"}</span>`;
+  const feed = (c.feed || []).slice().reverse();
+  $("callFeed").innerHTML = feed.length ? feed.map(feedHTML).join("") : `<div class="empty">Nothing heard yet.</div>`;
+  $("callViews").innerHTML = v.views.length ? v.views.map(x => chartHTML(x, {narrow: true})).join("")
+    : `<div class="empty">No charts yet. Paste what was said on the call, e.g. "Dana: Show spend by channel for the last 30 days."</div>`;
+  clearTimeout(callPoll);
+  if (c.busy && !$("tab-calls").hidden) callPoll = setTimeout(loadCall, 2000);
+}
+function callEvent(ev) {
+  if (ev.agent !== "listener" || $("tab-calls").hidden || !callId || (ev.data && ev.data.call && ev.data.call !== callId)) return;
+  clearTimeout(callDeb); callDeb = setTimeout(loadCall, 400);
+}
+$("callSel").onchange = () => { callId = $("callSel").value || null; loadCall(); };
+$("callNew").onclick = async () => {
+  try {
+    const c = await api("/calls", {title: $("callTitle").value.trim() || "Call", preset: $("callPreset").value,
+                                   host: $("callHost").value.trim() || "Owner"});
+    toast("intake", "Call started", `${c.id} builds dashboard ${c.dashboard}`);
+    $("callTitle").value = ""; loadCalls(c.id);
+  } catch (e) { toast("guard", "Couldn't start the call", e.message); }
+};
+$("callAddPerson").onclick = async () => {
+  const name = $("callPerson").value.trim();
+  if (!name || !callId) return;
+  try { await api(`/calls/${callId}/participants`, {participants: {[name]: $("callRole").value}}); $("callPerson").value = ""; loadCall(); }
+  catch (e) { toast("guard", "Not saved", e.message); }
+};
+$("callFile").onchange = () => {
+  const f = $("callFile").files[0];
+  if (!f) return;
+  if (f.size > 100000) { toast("guard", "Transcript too long", "100 KB at most"); return; }
+  const rd = new FileReader(); rd.onload = () => { $("callText").value = rd.result; }; rd.readAsText(f);
+};
+$("callSend").onclick = async () => {
+  const text = $("callText").value.trim();
+  if (!text || !callId) return;
+  try {
+    const r = await api(`/calls/${callId}/transcript`, {text});
+    toast("intake", "Listening", `${r.accepted} line(s) from ${r.speakers.join(", ")}`);
+    $("callText").value = ""; $("callFile").value = "";
+    setTimeout(loadCall, 300);
+  } catch (e) { toast("guard", "Not sent", e.message); }
+};
+$("callEnd").onclick = async () => {
+  if (!callId) return;
+  try { await api(`/calls/${callId}/end`, {}); loadCalls(callId); } catch (e) { toast("guard", "Couldn't end the call", e.message); }
+};
 async function loadViews() {
   try {
     const r = await api("/views");

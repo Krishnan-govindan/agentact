@@ -22,7 +22,7 @@ def fake_memory(monkeypatch):
         parsed["source"] = "demo"
         return "demo", parsed
 
-    async def save(record, rec_id):
+    async def save(record, rec_id, quiet=False):
         SAVED.append(record)
 
     monkeypatch.setattr(connect, "current", current)

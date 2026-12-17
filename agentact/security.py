@@ -20,7 +20,7 @@ from .config import get_settings
 SESSION_COOKIE = "agentact_session"
 PUBLIC_PATHS = {"/health", "/login", "/logout", "/favicon.ico"}
 DEMO_POSTS = {"/say", "/inject", "/reset", "/tick", "/approve", "/ingest", "/mode", "/transcribe"}
-ADMIN_PREFIXES = ("/load-memory", "/connections")
+ADMIN_PREFIXES = ("/load-memory", "/connections", "/calls")  # calls hold what people said
 RATE_LIMITED = {"/say": 30, "/transcribe": 20, "/ingest": 30, "/tools/say": 30}  # per minute per client
 
 
