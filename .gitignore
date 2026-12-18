@@ -7,6 +7,8 @@ __pycache__/
 .data_storage/
 data/raw/
 data/parquet/
+data/logs/
+data/replay/
 web/graph.html
 *.duckdb
 .DS_Store

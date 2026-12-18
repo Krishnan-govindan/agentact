@@ -129,11 +129,81 @@ def cmd_sample_db(_a) -> None:
     print(sample_ads.build(dsn))
 
 
+def _load_env() -> None:
+    """Connections read ${VAR}s from the environment; the server gets .env through Cognee, the CLI here."""
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env", override=False)
+
+
 def cmd_connections(_a) -> None:
     from . import sources
 
+    _load_env()
+
     for c in sources.describe_connections():
-        print(f"{c['name']:16} {c['type']:9} {c['description']}")
+        state = "ready" if c["ready"] else "needs " + ", ".join(c["missing"])
+        print(f"{c['name']:22} {c['type']:7} {state:40} {c['description']}")
+
+
+def cmd_load_public(a) -> None:
+    import os
+    from datetime import datetime
+
+    from . import datasets
+
+    _load_env()
+    ro = None
+    if a.readonly_user:
+        pw = os.environ.get(a.readonly_password_env, "")
+        if not pw:
+            sys.exit(f"Set {a.readonly_password_env} (12+ letters and digits, mixed case) for the read-only user.")
+        ro = (a.readonly_user, pw)
+    end = datetime.fromisoformat(a.end) if a.end else None
+    try:
+        for line in datasets.load(a.dataset, a.into, cache_dir=Path(a.cache_dir), source=a.source, end=end,
+                                  readonly=ro):
+            print(line)
+    except Exception as exc:  # one clear line, not a traceback: the usual causes are URLs and passwords
+        sys.exit(f"load-public failed: {type(exc).__name__}: {exc}")
+
+
+def cmd_doctor(a) -> None:
+    import asyncio
+
+    from . import doctor, sources
+
+    _load_env()
+    names = [c["name"] for c in sources.describe_connections() if c["ready"]] if a.name == "all" else [a.name]
+    mark = {"ok": "✓", "warn": "!", "fail": "✗", "skip": "-"}
+    failed = False
+    for name in names:
+        print(f"\n{name}")
+        for c in asyncio.run(doctor.run(name)):
+            print(f"  {mark[c.status]} {c.name:16} {c.detail}")
+            failed |= c.status == "fail"
+    if failed:
+        sys.exit(1)
+
+
+def cmd_replay(a) -> None:
+    """Where a replayed connection is, or start it over. Safe while the server runs: the server
+    reads the replay state on every query."""
+    from . import replay
+
+    _load_env()
+    if a.restart:
+        had = replay.restart(a.name)
+        print(f"{a.name}: replay starts over on the next check" if had else
+              f"{a.name}: no replay state yet (it starts on the first check of a replayed connection)")
+        return
+    state = replay._load(a.name)
+    print(f"{a.name}: replay mode {replay.mode(a.name)}")
+    if state:
+        print(f"  newest replayed hour: {state.get('cursor')} UTC (data time), table {state.get('table')}, "
+              f"started over {state.get('loops', 0)} time(s)")
+    else:
+        print("  no replay state yet")
 
 
 def cmd_connect_test(a) -> None:
@@ -196,13 +266,33 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("sample-db", help="load the SYNTHETIC multi-channel ads DB into $ADS_DB_URL").set_defaults(fn=cmd_sample_db)
     sub.add_parser("connections", help="list connections from config/connections.yaml").set_defaults(fn=cmd_connections)
+    s = sub.add_parser("load-public", help="load a public dataset (criteo) into one or more databases")
+    s.add_argument("dataset", choices=["criteo"])
+    s.add_argument("--into", action="append", required=True, metavar="URL",
+                   help="duckdb:///abs.duckdb, sqlite:///abs.sqlite, postgres://, mysql://, mariadb://, "
+                        "clickhouse://, sqlserver:// (repeat for several; ?password_env=VAR for passwords)")
+    s.add_argument("--readonly-user", help="also create this read-only user (SELECT on the data only)")
+    s.add_argument("--readonly-password-env", default="AGENTACT_RO_PASSWORD",
+                   help="env var holding the read-only user's password")
+    s.add_argument("--cache-dir", default=str(ROOT / "data" / "raw"), help="where the download is kept")
+    s.add_argument("--source", help="an already downloaded criteo_attribution_dataset.tsv.gz")
+    s.add_argument("--end", help="UTC hour the 30 days end at (default: the hour before now)")
+    s.set_defaults(fn=cmd_load_public)
+    s = sub.add_parser("doctor", help="check a connection end to end (or 'all' ready ones) and say how to fix it")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("replay", help="show where a replayed connection is, or --restart it")
+    s.add_argument("name")
+    s.add_argument("--restart", action="store_true")
+    s.set_defaults(fn=cmd_replay)
     s = sub.add_parser("connect-test", help="list tables, run a query, prove writes are refused")
     s.add_argument("name")
     s.add_argument("--sql", default=None)
     s.set_defaults(fn=cmd_connect_test)
 
     args = p.parse_args(argv)
-    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test") and _server_running():
+    if args.cmd not in ("cpa", "sample-db", "connections", "connect-test", "doctor", "load-public",
+                        "replay") and _server_running():
         sys.exit("The AgentAct server is running and owns ./.cognee. Use the web UI or its endpoints "
                  "(/say, /inject, /reset, /tick, /load-memory), or stop the server first.")
     args.fn(args)

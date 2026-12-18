@@ -5,18 +5,56 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The cross-database tests (tests/warehouses.py) load the same rows into every database
+    # below, plus SQLite and DuckDB, and every order, chart and replay query must agree.
     services:
       postgres:
         image: postgres:16
         env: {POSTGRES_USER: agentact, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: ads}
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U agentact" --health-interval 3s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env: {MYSQL_ROOT_PASSWORD: ci-only-password}
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pci-only-password --silent"
+          --health-interval 3s --health-retries 60
+      mariadb:
+        image: mariadb:11.4
+        env: {MARIADB_ROOT_PASSWORD: ci-only-password}
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 3s --health-retries 60
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env: {CLICKHOUSE_USER: agentact, CLICKHOUSE_PASSWORD: ci-only-password, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+        ports: ["8123:8123"]
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --user agentact --password ci-only-password -q 'SELECT 1'"
+          --health-interval 3s --health-retries 40
     env:
       ADS_DB_URL: postgresql://agentact:ci-only-password@localhost:5432/ads
+      MYSQL_TEST_URL: mysql://root:ci-only-password@127.0.0.1:3306
+      MARIADB_TEST_URL: mysql://root:ci-only-password@127.0.0.1:3307
+      CLICKHOUSE_TEST_URL: http://agentact:ci-only-password@127.0.0.1:8123
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install uv && uv pip install --system -r requirements-dev.txt --overrides overrides.txt
       - run: python -m agentact.cli sample-db
+      - name: the cross-database tests must run on every database, not skip
+        run: |
+          python - <<'EOF'
+          import pathlib, tempfile
+          from tests import warehouses
+          dbs = warehouses.open_all("ci_check", pathlib.Path(tempfile.mkdtemp()))
+          names = sorted(dbs)
+          warehouses.close_all(dbs)
+          print("databases:", names)
+          assert {"duckdb", "sqlite", "postgres", "mysql", "mariadb", "clickhouse"} <= set(names), names
+          EOF
       - run: python -m pytest -q

@@ -56,13 +56,16 @@ def guard_sql(sql: str, dialect: str) -> str:
 
 
 def normalize_rows(rows: list[dict]) -> list[dict]:
-    """Decimals -> float, timestamps -> ISO strings, so every source returns plain JSON values."""
+    """Decimals -> float, timestamps -> ISO strings, bytes -> text (psycopg returns bytes on a
+    SQL_ASCII database), so every source returns plain JSON values."""
     import datetime as _dt
     from decimal import Decimal
 
     def conv(v):
         if isinstance(v, Decimal):
             return float(v)
+        if isinstance(v, (bytes, bytearray, memoryview)):
+            return bytes(v).decode("utf-8", "replace")
         if isinstance(v, (_dt.datetime, _dt.date)):
             return v.isoformat()
         return v
@@ -80,15 +83,38 @@ class Source(Protocol):
     def actions(self) -> list[str]: ...
 
 
+_VAR = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+
+
 def _interpolate(value: Any) -> Any:
-    """${VAR} -> environment value, so secrets stay in .env, not in the YAML."""
+    """${VAR} -> environment value, ${VAR:-default} -> value or default; secrets stay in .env."""
     if isinstance(value, str):
-        return re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ.get(m.group(1), ""), value)
+        return _VAR.sub(lambda m: os.environ.get(m.group(1)) or (m.group(2) or ""), value)
     if isinstance(value, list):
         return [_interpolate(v) for v in value]
     if isinstance(value, dict):
         return {k: _interpolate(v) for k, v in value.items()}
     return value
+
+
+def missing_env(cfg: dict) -> list[str]:
+    """Env vars a connection needs that are not set (a ${VAR:-default} is never missing)."""
+    need: list[str] = []
+
+    def walk(v):
+        if isinstance(v, str):
+            need.extend(m.group(1) for m in _VAR.finditer(v) if m.group(2) is None)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+
+    walk({k: v for k, v in cfg.items() if k != "description"})
+    if cfg.get("dsn_env"):
+        need.append(cfg["dsn_env"])
+    return [v for v in dict.fromkeys(need) if not os.environ.get(v)]
 
 
 def load_connections() -> dict[str, dict]:
@@ -101,15 +127,23 @@ def load_connections() -> dict[str, dict]:
 
 
 def describe_connections() -> list[dict]:
-    """Safe to show in the UI: names, types, descriptions; no commands, no secrets."""
-    return [{"name": n, "type": c.get("type"), "description": c.get("description", "")}
-            for n, c in load_connections().items()]
+    """Safe to show in the UI: names, types, descriptions and which env vars are still
+    missing (names only); no commands, no secrets."""
+    out = []
+    for n, c in load_connections().items():
+        missing = missing_env(c)
+        out.append({"name": n, "type": c.get("type"), "description": c.get("description", ""),
+                    "ready": not missing, "missing": missing})
+    return out
 
 
 def get_source(name: str) -> Source:
     conns = load_connections()
     if name not in conns:
         raise SourceError(f"unknown connection {name!r}; define it in config/connections.yaml")
+    missing = missing_env(conns[name])
+    if missing:
+        raise SourceError(f"connection {name!r} needs {', '.join(missing)} set in .env")
     cfg = _interpolate(conns[name])
     kind = cfg.get("type")
     if kind == "duckdb":

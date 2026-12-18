@@ -1,0 +1,5 @@
+# Optional database drivers for `cli load-public` (loading public datasets into your databases).
+# Not needed to run AgentAct: its MCP presets use the database servers' own MCP servers.
+# Postgres (psycopg), DuckDB, SQLite and ClickHouse (HTTP) need nothing extra.
+PyMySQL==1.2.4        # MySQL and MariaDB
+pymssql==2.4.8        # SQL Server (wheels for Linux; on Apple Silicon use the Docker loader)

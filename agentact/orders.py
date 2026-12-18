@@ -195,26 +195,35 @@ def _join(parts: list[str]) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
-def _scope(scope, names: dict) -> str:
+def _scope(scope, names: dict, noun: str = "campaign") -> str:
     if scope.campaign_id:
         return names.get(scope.campaign_id, scope.campaign_id)
     bits = []
     if scope.objective:
-        bits.append(f"{scope.objective} campaigns")
+        bits.append(f"{scope.objective} {noun}s")
     if scope.channel:
         bits.append(f"on {scope.channel.capitalize() if scope.channel != 'youtube' else 'YouTube'}")
-    return " ".join(bits) if bits else "active campaigns"
+    return " ".join(bits) if bits else (f"active {noun}s" if noun == "campaign" else f"every {noun}")
 
 
-def describe_order(o: "Order", names: dict | None = None) -> str:
+def describe_order(o: "Order", names: dict | None = None, label: str | None = None, unit: str | None = None,
+                   noun: str = "campaign") -> str:
+    """label/unit/noun: for a metric of other data (from the semantic layer), e.g. 'average fare',
+    currency, neighborhood."""
     acts = [_ACTION.get(a, a.replace("_", " ")) for a in o.actions]
     do = (_join(acts)[0].upper() + _join(acts)[1:]) if acts else "Alert only"
     w = o.window_hours
     span = (f"{w // 24} day{'s' if w // 24 != 1 else ''}" if w >= 24 and w % 24 == 0
             else f"{w} hour{'s' if w != 1 else ''}")
     verb = "are" if o.metric in ("conversions", "clicks") else "is"
-    return (f"{do} when {_METRIC_LABEL.get(o.metric, o.metric)} {verb} {_OP[o.op]} {fmt_value(o.metric, o.threshold)} "
-            f"over the last {span} · {_scope(o.scope, names or {})}")
+    if o.metric in _METRIC_LABEL or not label:
+        what, value = _METRIC_LABEL.get(o.metric, o.metric), fmt_value(o.metric, o.threshold)
+    else:
+        from .semantic import fmt_value as fmt_unit
+
+        what, value = label, fmt_unit(unit or "number", o.threshold)
+    return (f"{do} when {what} {verb} {_OP[o.op]} {value} "
+            f"over the last {span} · {_scope(o.scope, names or {}, noun)}")
 
 
 def order_warning(o: "Order") -> str | None:

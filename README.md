@@ -16,16 +16,18 @@ talking to it.
 
 ## Quick start
 
-**Docker (app + a sample multi-channel ads database):**
+**Docker (app, a sample multi-channel ads database, and real ad data in four databases):**
 
 ```sh
-cp .env.example .env    # set OPENAI_API_KEY, LLM_API_KEY (same key), AGENTACT_ADMIN_TOKEN, POSTGRES_PASSWORD
+cp .env.example .env    # set OPENAI_API_KEY, LLM_API_KEY (same key), AGENTACT_ADMIN_TOKEN,
+                        #     POSTGRES_PASSWORD, AGENTACT_RO_PASSWORD
 docker compose up --build
 ```
 
 Open http://localhost:8080, sign in with your admin token, click **Connect**
 on `ads_mcp` (or say "use ads_mcp"), then say *"If any campaign's CPA goes
-above $40 over the last two hours, pause it and email me."*
+above $40 over the last two hours, pause it and email me."* For real data, see
+[Play with real data](#play-with-real-data).
 
 **Local (Python 3.12):**
 
@@ -69,14 +71,79 @@ connections:
   proposes which columns mean spend, impressions, clicks, conversions, revenue,
   time, campaign, channel and objective. The mapping is saved in Cognee; fix
   any of it by voice.
-- **Dialects:** orders compile with `sqlglot`, so Postgres, DuckDB, BigQuery
-  and Snowflake all work.
+- **Any business data:** a mapping can name its own measures, breakdowns and
+  entity instead (trips, fares and tips by neighborhood; sales and prices by
+  town). Each measure gets a total and an average metric, you define more by
+  voice, and the ad metrics appear only where ad measures are mapped.
+- **Dialects:** orders and charts are written once and compiled with `sqlglot`
+  for each database, with the time functions fixed where sqlglot gets them wrong.
+  CI checks that Postgres, MySQL, MariaDB, ClickHouse, DuckDB and SQLite give the
+  same answers.
+
+## Play with real data
+
+AgentAct can watch real ad traffic instead of the synthetic demo: 30 days of
+display ads from Criteo (16.5M impressions, 675 campaigns), loaded into the
+databases you choose and **replayed hour by hour**, so standing orders and
+alerts behave as if the data were live.
+
+```sh
+cp .env.example .env                           # POSTGRES_PASSWORD, AGENTACT_RO_PASSWORD, your keys
+docker compose up --build                      # Postgres, ClickHouse, DuckDB and SQLite
+docker compose --profile mysql up --build      # ... plus MySQL and MariaDB
+docker compose exec app python -m agentact.cli doctor all
+```
+
+The first run downloads Criteo's file once (653 MB) and loads it in about a
+minute; AgentAct reads it as `agentact_ro`, a user that can only SELECT. Say
+*"use postgres"* (or `clickhouse`, `duckdb`, `sqlite`, `mysql`, `mariadb`),
+confirm the proposed mapping, then try:
+
+- *"show spend and CPA by day for the last 14 days"*
+- *"if any campaign's CPA goes above 40 over 24 hours, alert me"*
+- *"ingest some data"*: the next replayed hour arrives and the agents check it
+
+**Not ads?** `nyc_taxi` (3M New York taxi trips) and `uk_house_prices` (31M UK property
+sales) need no Docker and no sign-up: say *"use nyc_taxi"*, then *"show average fare
+and trips by neighborhood for the last day"* or *"alert me if any neighborhood's average
+fare goes above $40 over 24 hours"*.
+
+The header reads **REPLAYED real data** with the hour it is on. The replay
+starts 14 days in, moves one hour per watcher tick and starts over at the end;
+nothing in the database changes. Your own databases never replay unless you
+set `replay: on`. Read the numbers with care: Criteo transformed the prices
+(they are not real currency), sub-sampled the traffic (CTR is 36%) and most
+campaigns get an order only every few hours, so use windows of 24 hours or
+more. The data is CC BY-NC-SA 4.0 (non-commercial): AgentAct downloads it at
+load time and never commits it. Details: [docs/DATASETS.md](docs/DATASETS.md).
+
+**Connect any database.** [`config/connections.example.yaml`](config/connections.example.yaml)
+has a read-only preset for each; `python -m agentact.cli doctor <name>` checks
+one end to end and says how to fix it.
+
+| Database | Connections | MCP server |
+|----------|-------------|------------|
+| Postgres, MySQL, MariaDB, SQL Server, SQLite | `postgres`, `mysql`, `mariadb`, `sqlserver`, `sqlite` | Bytebase DBHub |
+| ClickHouse | `clickhouse`; public, no sign-up: `nyc_taxi`, `uk_house_prices`, `clickhouse_playground` | ClickHouse's `mcp-clickhouse` |
+| DuckDB, MotherDuck | `duckdb`, `motherduck` | MotherDuck's server |
+| BigQuery, Snowflake, Spanner | `bigquery`, `snowflake`, `spanner` | Google's MCP Toolbox |
+| Supabase, Neon | `supabase`, `neon` | their hosted MCP servers |
+
+Tested end to end through their MCP servers: Postgres, MySQL, MariaDB,
+ClickHouse, DuckDB and SQLite. The others compile and parse but need an
+account to test; SQL Server needs you to accept Microsoft's license first
+(`MSSQL_ACCEPT_EULA=Y`, then `--profile sqlserver`). Google's Toolbox has no
+Linux ARM build, so on Apple Silicon run AgentAct outside Docker for BigQuery,
+Snowflake and Spanner. Also public: Google's GA4 sample on BigQuery (revenue by
+channel, no ad spend).
 
 ## Talk to it
 
 | You say | What happens |
 |---------|--------------|
 | "use ads_mcp" | switches the source, reads the schema, proposes and saves a mapping |
+| "use nyc_taxi", then "show average fare and trips by neighborhood for the last day" | any business data: its own measures (fare, trips) and breakdowns (neighborhood, payment type) |
+| "breakdown vendor is the vendor_id column" / "measure riders is passenger_count" | adds to the mapping of data that isn't ads |
 | "conversions are the purchases column" | corrects the mapping (a new version in Cognee) |
 | "define ROAS as revenue divided by spend" | adds or changes a metric, in business terms |
 | "If any campaign's CPA goes above $40 over the last two hours, pause it and email me" | standing order SO-n |
@@ -164,7 +231,13 @@ ADS_DB_URL=postgresql://... .venv/bin/python -m agentact.cli sample-db   # optio
 .venv/bin/python -m pytest -q
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same suite against a Postgres service.
+CI (`.github/workflows/ci.yml`) runs the same suite with Postgres, MySQL,
+MariaDB and ClickHouse services: the cross-database tests load the same rows
+into each, plus SQLite and DuckDB, and every order, chart and replay query must
+give the same answer. Point them at your own servers with `ADS_DB_URL`,
+`MYSQL_TEST_URL`, `MARIADB_TEST_URL` and `CLICKHOUSE_TEST_URL`
+([tests/warehouses.py](tests/warehouses.py)). `AGENTACT_LIVE_MCP=1` also runs
+the real MCP servers (needs Node 22 and `uv`).
 
 ## Hackathon submission (Agentic AI Hackathon 2.0, Cognee + Entire)
 

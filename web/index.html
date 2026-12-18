@@ -248,9 +248,9 @@
     </section>
 
     <section>
-      <h2>Campaigns <small id="campSub">CPA over the last 2 hours, from SQL</small></h2>
+      <h2><span id="campTitle">Campaigns</span> <small id="campSub">CPA over the last 2 hours, from SQL</small></h2>
       <table>
-        <thead><tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr></thead>
+        <thead id="campHead"><tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr></thead>
         <tbody id="camps"></tbody>
       </table>
       <div class="row" style="margin-top:10px">
@@ -467,9 +467,16 @@ async function refresh() {
   memoryOn = s.memory;
   campNames = Object.fromEntries((s.campaigns || []).map(c => [c.campaign_id, c.name]));
   const demo = (s.source || "demo") === "demo";
-  ["spike", "outage", "ingest", "reset"].forEach(id => $(id).hidden = !demo);
-  $("dataBadge").textContent = demo ? "SYNTHETIC campaign data" : "Live data: " + s.source;
-  $("campSub").textContent = demo ? "CPA over the last 2 hours, from SQL (SYNTHETIC demo)" : `CPA over the last 2 hours, live from ${s.source}`;
+  const rp = s.replay;  // replayed public data: the newest replayed hour reads as the last full hour
+  ["spike", "outage", "reset"].forEach(id => $(id).hidden = !demo);
+  $("ingest").hidden = !(demo || rp);
+  $("ingest").textContent = rp ? "⏭ Next replayed hour" : "⚡ Ingest live data";
+  $("dataBadge").textContent = demo ? "SYNTHETIC campaign data"
+    : rp ? `REPLAYED real data: ${rp.short} · hour ${rp.hour}/${rp.hours}` : "Live data: " + s.source;
+  $("dataBadge").title = rp ? rp.text + (rp.license ? ". License: " + rp.license : "") : "";
+  $("campSub").textContent = demo ? "CPA over the last 2 hours, from SQL (SYNTHETIC demo)"
+    : rp ? `CPA over the last 2 hours of REPLAYED data from ${s.source} (data from ${rp.cursor.slice(0, 13).replace("T", " ")}:00 UTC, shown as the last full hour)`
+    : `CPA over the last 2 hours, live from ${s.source}`;
   liveOn = !!s.live_feed;
   $("liveSwitch").classList.toggle("off", !liveOn);
   $("liveLabel").textContent = liveOn ? "Live feed ON" : "Live feed OFF";
@@ -481,6 +488,21 @@ async function refresh() {
   lastOrders = orders;
   const cpaOrder = orders.find(o => o.metric === "cpa");
   threshold = cpaOrder ? cpaOrder.threshold : null;
+  const tb = s.table;  // not ad data: a table of its own entities, measures and one metric
+  if (tb) {
+    const cap = w => w.charAt(0).toUpperCase() + w.slice(1).replace(/_/g, " ");
+    const ord = orders.find(o => o.metric === tb.metric.id);
+    const over = v => ord && v != null && ({">": v > ord.threshold, ">=": v >= ord.threshold, "<": v < ord.threshold, "<=": v <= ord.threshold})[ord.op];
+    $("campTitle").textContent = cap(tb.noun) + "s";
+    $("campHead").innerHTML = `<tr><th>${esc(cap(tb.noun))}</th>` + tb.measures.map(m => `<th class="num">${esc(cap(m))}</th>`).join("")
+      + `<th class="num">${esc(tb.metric.name)} ${tb.window_hours}h</th></tr>`;
+    $("campSub").textContent = `the last ${tb.window_hours} hours, ${rp ? "REPLAYED data" : "live"} from ${s.source}; most ${tb.measures[0].replace(/_/g, " ")} first`;
+    $("camps").innerHTML = s.campaigns.map(c => `<tr class="${over(c.value) ? "breach" : ""}"><td>${esc(c.name)}</td>`
+      + tb.measures.map(m => `<td class="num">${fmtU(tb.units[m], c.values[m])}</td>`).join("")
+      + `<td class="num cpa">${fmtU(tb.metric.unit, c.value)}</td></tr>`).join("");
+  } else {
+  $("campTitle").textContent = "Campaigns";
+  $("campHead").innerHTML = `<tr><th>Campaign</th><th>Objective</th><th>Status</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CPA 2h</th></tr>`;
   $("camps").innerHTML = s.campaigns.map(c => {
     const noConv = c.cpa == null && c.spend > 0;
     const breach = threshold != null && (noConv || c.cpa > threshold);
@@ -489,6 +511,7 @@ async function refresh() {
       <td class="num">${fmtMoney(c.spend)}</td><td class="num">${c.clicks}</td><td class="num">${c.conversions}</td>
       <td class="num cpa">${noConv ? "no conv" : fmtMoney(c.cpa)}</td></tr>`;
   }).join("");
+  }
 
   $("pending").innerHTML = s.pending.length ? s.pending.map(p => `<div class="pending">
       <div class="what"><b>${esc(({pause_campaign: "Pause", resume_campaign: "Resume"})[p.action_type] || p.action_type.replace(/_/g, " "))}</b> ${esc(nm(p.campaign_id || ""))} <span class="status">${esc(p.incident_id)} · ${esc(p.action_id)}</span>
@@ -778,8 +801,11 @@ async function loadConnections() {
     $("connSel").innerHTML = c.connections.map(x => `<option value="${esc(x.name)}" ${x.name === c.in_use ? "selected" : ""}>${esc(x.name)} · ${esc(x.type)}${x.description ? " · " + esc(x.description) : ""}</option>`).join("");
     $("connInUse").textContent = "in use: " + c.in_use;
     const m = c.mapping;
-    $("connMap").innerHTML = m ? `Facts <b>${esc(m.table)}</b> by ${esc(m.time)}, campaigns by ${esc(m.entity)}; ` +
-      Object.entries(m.measures || {}).map(([k, v]) => `${esc(k)} = <b>${esc(v)}</b>`).join(", ") : "No mapping yet.";
+    const dims = Object.entries(m && m.dimensions || {});
+    $("connMap").innerHTML = m ? `Facts <b>${esc(m.table)}</b> by ${esc(m.time)}, ${esc(m.entity_noun || "campaign")}s by ${esc(m.entity)}; ` +
+      Object.entries(m.measures || {}).map(([k, v]) => `${esc(k)} = <b>${v === "*" ? "one per row" : esc(v)}</b>`).join(", ")
+      + (dims.length ? "; breakdowns " + dims.map(([k, v]) => `${esc(k.replace(/_/g, " "))} = <b>${esc(v)}</b>`).join(", ") : "")
+      : "No mapping yet.";
   } catch (e) { $("connCard").hidden = true; }
 }
 $("connUse").onclick = async () => {
@@ -802,6 +828,7 @@ function fmtU(u, v) {
     : a >= 1e3 ? (n / 1e3).toFixed(1) + "k" : n.toFixed(2).replace(/\.00$/, ""));
   if (u === "percent") return (n * 100).toFixed(1).replace(/\.0$/, "") + "%";
   if (u === "ratio") return n.toFixed(2) + "x";
+  if (u === "number" && a < 1e4) return n.toFixed(2).replace(/\.?0+$/, "");
   return a >= 1e4 ? (n / 1e3).toFixed(1) + "k" : Math.round(n).toLocaleString();
 }
 const spanTxt = h => h % 24 === 0 ? `${h / 24} day${h === 24 ? "" : "s"}` : `${h} h`;
@@ -859,7 +886,10 @@ function chartHTML(v, opts) {
   const chips = [];
   if (v.flag_text) chips.push(`<span class="vchip flag">⚑ ${esc(v.flag_text)}</span>`);
   if (v.compare === "previous_period") chips.push(`<span class="vchip">vs the ${esc(spanTxt(v.window_hours))} before</span>`);
-  Object.entries(v.filters || {}).forEach(([k, val]) => { if (val) chips.push(`<span class="vchip">${esc(k.replace("_id", ""))}: ${esc(val)}</span>`); });
+  const fl = v.filters || {};  // channel, objective, campaign_id, and the data's own breakdowns under dims
+  Object.entries({...fl, dims: undefined, ...(fl.dims || {})}).forEach(([k, val]) => {
+    if (val && typeof val !== "object") chips.push(`<span class="vchip">${esc(k.replace("_id", "").replace(/_/g, " "))}: ${esc(val)}</span>`);
+  });
   const head = `<h3>${esc(v.title)} <small>${esc(v.id)} · last ${esc(spanTxt(v.window_hours))} · ${esc(v.connection || "")}</small></h3>` +
     (chips.length ? `<div class="vchips">${chips.join("")}</div>` : "");
   const ph = missing.length ? `<div class="vplaceholder">Adding tile… needs a definition for ${missing.map(t => `<b>${esc(t)}</b>`).join(", ")}. ` +

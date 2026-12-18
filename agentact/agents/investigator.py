@@ -57,10 +57,10 @@ def _clicks_range(context_texts: list[str]) -> tuple[float, float] | None:
     return None
 
 
-async def _source_facts(source, mapping, window: int) -> dict:
+async def _source_facts(source, mapping, window: int, clock=None) -> dict:
     from .. import semantic as sem
 
-    rows = await source.query(sem.facts_sql(mapping, window, source.dialect))
+    rows = await source.query(sem.facts_sql(mapping, window, source.dialect, clock or sem.LIVE))
     active = [{"campaign_id": r["campaign_id"], "objective": r.get("objective"), "spend": r.get("spend") or 0,
                "clicks": r.get("clicks") or 0, "conv": r.get("conv") or 0,
                "clicks_ratio": round((r.get("clicks") or 0) / r["base_clicks"], 2) if r.get("base_clicks") else None}
@@ -69,18 +69,29 @@ async def _source_facts(source, mapping, window: int) -> dict:
 
 
 async def investigate(breaches: list[Breach], use_memory: bool = True,
-                      lessons: dict | None = None, source=None, mapping=None) -> Diagnosis:
+                      lessons: dict | None = None, source=None, mapping=None, clock=None) -> Diagnosis:
     d = Diagnosis(breaches=breaches)
     window = max(b.order.window_hours for b in breaches)
-    facts = await _source_facts(source, mapping, window) if source is not None else _facts(window)
-    d.facts = facts
-    active = facts["active"]
+    from .. import semantic as sem
+
     breaching = sorted({b.campaign_id for b in breaches})
-    zero = [r for r in active if (r["conv"] or 0) == 0 and (r["spend"] or 0) > 0]
-    d.evidence.append(f"{len(breaching)}/{len(active)} active campaigns breach "
-                      f"({', '.join(breaching)}); {len(zero)}/{len(active)} have 0 conversions in {window}h")
-    bus.emit("investigator", "diagnostic SQL", d.evidence[-1],
-             sql="active campaigns: window clicks/conversions vs prior-24h clicks baseline")
+    if source is not None and mapping is not None and not sem.is_ads(mapping):
+        # not ad data: the ad checks (all conversions gone = tracking, one campaign's CPA spike) don't apply
+        facts = {"window_hours": window, "active": []}
+        d.facts = facts
+        active, zero = [], []
+        d.evidence.append(f"{len(breaching)} {mapping.entity_noun}(s) trip ({', '.join(breaching[:20])}); "
+                          "this isn't ad data, so the ad checks (tracking outage, single-campaign spike) don't apply")
+        bus.emit("investigator", "evidence", d.evidence[-1])
+    else:
+        facts = await _source_facts(source, mapping, window, clock) if source is not None else _facts(window)
+        d.facts = facts
+        active = facts["active"]
+        zero = [r for r in active if (r["conv"] or 0) == 0 and (r["spend"] or 0) > 0]
+        d.evidence.append(f"{len(breaching)}/{len(active)} active campaigns breach "
+                          f"({', '.join(breaching)}); {len(zero)}/{len(active)} have 0 conversions in {window}h")
+        bus.emit("investigator", "diagnostic SQL", d.evidence[-1],
+                 sql="active campaigns: window clicks/conversions vs prior-24h clicks baseline")
 
     lesson_texts: list[str] = []
     incident_texts: list[str] = []
