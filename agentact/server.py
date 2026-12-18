@@ -786,10 +786,13 @@ _OVERVIEW: dict = {}
 
 def _table_metric(parsed: dict, mp) -> str | None:
     """The metric the table of entities shows on non-ad data: the first standing order's, else the
-    first measure's total (trips, sales...)."""
+    average of the first measured column (average fare, average price), else the first measure."""
     for o in STATE["panel"].get("orders") or []:
         if o.get("metric") in parsed["metrics"]:
             return o["metric"]
+    for m, col in mp.measures.items():
+        if col != "*" and f"avg_{m}" in parsed["metrics"]:
+            return f"avg_{m}"
     return next((m for m in mp.measures if m in parsed["metrics"]), None)
 
 
@@ -817,9 +820,9 @@ async def _campaigns() -> tuple[str, list[dict], dict | None, dict | None]:
         if not mid:
             return name, [], replay.public(st), None
         metric, window = parsed["metrics"][mid], 24
-        rows = await src.query(sem.overview_sql(mp, metric, window, src.dialect, replay.clock_of(st),
-                                                biggest_first=True))
         shown = list(mp.measures)[:4]
+        rows = await src.query(sem.overview_sql(mp, metric, window, src.dialect, replay.clock_of(st),
+                                                biggest_first=shown[0]))  # the busiest first
         out = [{"campaign_id": r["campaign_id"], "name": r.get("name") or r["campaign_id"], "status": r.get("status"),
                 "values": {m: r.get(m) for m in shown}, "value": r.get("value")} for r in rows]
         table = {"noun": mp.entity_noun, "window_hours": window, "measures": shown,

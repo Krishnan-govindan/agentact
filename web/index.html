@@ -496,7 +496,7 @@ async function refresh() {
     $("campTitle").textContent = cap(tb.noun) + "s";
     $("campHead").innerHTML = `<tr><th>${esc(cap(tb.noun))}</th>` + tb.measures.map(m => `<th class="num">${esc(cap(m))}</th>`).join("")
       + `<th class="num">${esc(tb.metric.name)} ${tb.window_hours}h</th></tr>`;
-    $("campSub").textContent = `${tb.metric.name} over the last ${tb.window_hours} hours, ${rp ? "REPLAYED data" : "live"} from ${s.source}, biggest first`;
+    $("campSub").textContent = `the last ${tb.window_hours} hours, ${rp ? "REPLAYED data" : "live"} from ${s.source}; most ${tb.measures[0].replace(/_/g, " ")} first`;
     $("camps").innerHTML = s.campaigns.map(c => `<tr class="${over(c.value) ? "breach" : ""}"><td>${esc(c.name)}</td>`
       + tb.measures.map(m => `<td class="num">${fmtU(tb.units[m], c.values[m])}</td>`).join("")
       + `<td class="num cpa">${fmtU(tb.metric.unit, c.value)}</td></tr>`).join("");
@@ -801,8 +801,11 @@ async function loadConnections() {
     $("connSel").innerHTML = c.connections.map(x => `<option value="${esc(x.name)}" ${x.name === c.in_use ? "selected" : ""}>${esc(x.name)} · ${esc(x.type)}${x.description ? " · " + esc(x.description) : ""}</option>`).join("");
     $("connInUse").textContent = "in use: " + c.in_use;
     const m = c.mapping;
-    $("connMap").innerHTML = m ? `Facts <b>${esc(m.table)}</b> by ${esc(m.time)}, campaigns by ${esc(m.entity)}; ` +
-      Object.entries(m.measures || {}).map(([k, v]) => `${esc(k)} = <b>${esc(v)}</b>`).join(", ") : "No mapping yet.";
+    const dims = Object.entries(m && m.dimensions || {});
+    $("connMap").innerHTML = m ? `Facts <b>${esc(m.table)}</b> by ${esc(m.time)}, ${esc(m.entity_noun || "campaign")}s by ${esc(m.entity)}; ` +
+      Object.entries(m.measures || {}).map(([k, v]) => `${esc(k)} = <b>${v === "*" ? "one per row" : esc(v)}</b>`).join(", ")
+      + (dims.length ? "; breakdowns " + dims.map(([k, v]) => `${esc(k.replace(/_/g, " "))} = <b>${esc(v)}</b>`).join(", ") : "")
+      : "No mapping yet.";
   } catch (e) { $("connCard").hidden = true; }
 }
 $("connUse").onclick = async () => {
@@ -883,7 +886,10 @@ function chartHTML(v, opts) {
   const chips = [];
   if (v.flag_text) chips.push(`<span class="vchip flag">⚑ ${esc(v.flag_text)}</span>`);
   if (v.compare === "previous_period") chips.push(`<span class="vchip">vs the ${esc(spanTxt(v.window_hours))} before</span>`);
-  Object.entries(v.filters || {}).forEach(([k, val]) => { if (val) chips.push(`<span class="vchip">${esc(k.replace("_id", ""))}: ${esc(val)}</span>`); });
+  const fl = v.filters || {};  // channel, objective, campaign_id, and the data's own breakdowns under dims
+  Object.entries({...fl, dims: undefined, ...(fl.dims || {})}).forEach(([k, val]) => {
+    if (val && typeof val !== "object") chips.push(`<span class="vchip">${esc(k.replace("_id", "").replace(/_/g, " "))}: ${esc(val)}</span>`);
+  });
   const head = `<h3>${esc(v.title)} <small>${esc(v.id)} · last ${esc(spanTxt(v.window_hours))} · ${esc(v.connection || "")}</small></h3>` +
     (chips.length ? `<div class="vchips">${chips.join("")}</div>` : "");
   const ph = missing.length ? `<div class="vplaceholder">Adding tile… needs a definition for ${missing.map(t => `<b>${esc(t)}</b>`).join(", ")}. ` +

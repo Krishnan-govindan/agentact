@@ -964,7 +964,10 @@ def _t(sql: str, dialect: str) -> str:
 
 
 def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str, clock: Clock = LIVE,
-                 biggest_first: bool = False) -> str:
+                 biggest_first: bool | str = False) -> str:
+    """biggest_first: True sorts by the metric's value, a measure id by that measure (most first)."""
+    if isinstance(biggest_first, str) and biggest_first not in mp.measures:
+        raise ValueError(f"{biggest_first!r} is not a measure of {mp.connection}")
     """Every campaign with its status, window totals and the metric value (for the campaigns table)."""
     frm, _active, dims = _dims(mp)
     status = f"e.{mp.status_col}" if (mp.entity_table and mp.status_col) else "'active'"
@@ -974,7 +977,8 @@ def overview_sql(mp: Mapping, metric: Metric, window: int, dialect: str, clock: 
     sql = (f"SELECT {', '.join(dims)}, {status} AS status, {', '.join(meas)}, "
            f"ROUND(CAST({_expr_sql(metric.expr, mp)} AS NUMERIC), 2) AS value\nFROM {frm}\n"
            f"WHERE {where}\n"
-           f"GROUP BY 1, 2, 3, 4, 5\nORDER BY {'value DESC' if biggest_first else '1'}")
+           f"GROUP BY 1, 2, 3, 4, 5\nORDER BY "
+           + (f"{biggest_first} DESC" if isinstance(biggest_first, str) else "value DESC" if biggest_first else "1"))
     return _t(sql, dialect)
 
 

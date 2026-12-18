@@ -106,6 +106,9 @@ def _queries(mp, clock):
         q[f"order_{metric}"] = lambda d, o=o, m=metric: sem.compile_order(o, metrics[m], mp, d, clock)
     first = metrics[next(iter(mp.measures))]
     q["table"] = lambda d: sem.overview_sql(mp, first, 24 * (7 if mp is SALES else 1), d, clock, biggest_first=True)
+    avg = metrics["avg_fare" if mp is TRIPS else "avg_sales"]
+    busiest = next(iter(mp.measures))
+    q["table_busiest"] = lambda d: sem.overview_sql(mp, avg, 24, d, clock, biggest_first=busiest)
     return q
 
 
@@ -352,8 +355,8 @@ def test_the_entity_table_shows_this_datas_own_columns(dbs, monkeypatch):
     class Src:
         name, dialect = "trips", "duckdb"
 
-        async def query(self, sql):
-            return _run(dbs["duckdb"], guard_sql(sql, "duckdb"))
+        async def query(self, sql):  # as every real source does: decimals to floats, times to text
+            return sources.normalize_rows(_run(dbs["duckdb"], guard_sql(sql, "duckdb")))
 
     async def current():
         parsed = sem.parse(sem.default_metric_records())
@@ -369,6 +372,8 @@ def test_the_entity_table_shows_this_datas_own_columns(dbs, monkeypatch):
     state = TestClient(server.app).get("/state").json()
     server._OVERVIEW.clear()
     t = state["table"]
-    assert t["noun"] == "zone" and t["metric"]["id"] == "trips" and t["measures"][:2] == ["trips", "fare"]
-    values = [c["value"] for c in state["campaigns"]]
-    assert values == sorted(values, reverse=True) and state["campaigns"][0]["values"]["trips"] == values[0]
+    assert t["noun"] == "zone" and t["metric"]["id"] == "avg_fare" and t["measures"][:2] == ["trips", "fare"]
+    trips = [c["values"]["trips"] for c in state["campaigns"]]
+    assert trips == sorted(trips, reverse=True) and len(trips) == len(ZONES)  # the busiest first
+    top = state["campaigns"][0]
+    assert abs(top["value"] - top["values"]["fare"] / top["values"]["trips"]) < 0.01  # average fare

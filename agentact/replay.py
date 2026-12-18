@@ -164,7 +164,8 @@ async def status(name: str, mp: Optional[sem.Mapping], src) -> Optional[dict]:
                                 "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _save(name, saved)
     real = _real_hour()
-    dataset = rng["info"].get("dataset") or f"{name} ({mp.table})"
+    dataset = (rng["info"].get("dataset") or (load_connections().get(name) or {}).get("description")
+               or f"{name} ({mp.table})")
     return {"connection": name, "mode": m, "dataset": dataset, "short": dataset.split(" (")[0],
             "license": rng["info"].get("license"), "cursor": cursor, "first": first, "last": last,
             "start": start, "loops": int(saved.get("loops") or 0),
